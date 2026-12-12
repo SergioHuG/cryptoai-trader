@@ -16,30 +16,24 @@ Ladder ahead: Backtest → Paper → Live.
 ---
 
 ## Architecture Overview
+Built today (S0–S2) and planned stages, per ADR-049 (no LLM in the signal path) and ADR-050.
 ```
-Kraken Data Feed (CCXT)
-        ↓
-  Async Event Bus (asyncio)
-        ↓
- Signal Agents (parallel)
- - Technical (EMA/RSI/Volume)
- - Sentiment
- - Fundamental
-        ↓
- LLM Synthesizer Agent
- (builds human-readable case)
-        ↓
- Risk Management Gate ← HARDCODED LIMITS, NEVER BYPASSED
-        ↓
- Telegram Push Notification
-        ↓
- React Dashboard (charts + reasoning)
-        ↓
- Human: Approve / Reject (60-90 second window)
-        ↓
- Execution Agent (Kraken API)
-        ↓
- Trade Logger (PostgreSQL)
+Kraken (CCXT) ── OHLCV candles ──► agents/technical.py  (EMA 9/21 + RSI + volume; Decimal)
+      │                                   │  ADR-050: null benchmark S3 must beat
+      │                                   ▼
+      │                          agents/coordinator.py  (deterministic, sequential)
+      │                                   ▼
+      │                          agents/risk.py  ← HARDCODED LIMITS, NEVER BYPASSED
+      │                                   ▼
+      │                          notifications/telegram.py  (approve/cancel, 90 s, long-poll)
+      │
+      └── trades ──► data/bars.py (dollar bars) ──► research/labels → weights → validation
+                                                     ──► backtest/  (S2 statistical gate)
+
+Planned: S3 research/models (primary model + meta-labeling) → research/seam.py SignalPacket
+         → S4 bet sizing (≤ ADR-006 ceiling) → risk gate → Telegram + React dashboard
+         (template explainer) → S5 execution/paper.py → S6 execution/live.py (--live only).
+No sentiment/fundamental agents, no event bus, no LLM synthesizer (ADR-049).
 ```
 
 ---
@@ -63,7 +57,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 - **Timeframe:** 15-minute candles for live signals (intraday); 1-hour for historical backtest (ADR-003)
 - **Backtest layer:** scores per-event bet returns, not candles — it does **not** replay this
   strategy candle-by-candle (EMA-replay design retired, ADR-029). See `backtest/CLAUDE.md`.
-- **Strategy (live signals):** EMA 9/21 crossover + RSI confirmation + volume filter, 1:2 R/R
+- **Baseline (null benchmark, ADR-050):** EMA 9/21 + RSI + volume — S3 must beat it; not the live strategy
 - **Default mode:** Paper trading — live requires explicit `--live` flag
 
 ---
@@ -76,8 +70,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 | API framework | FastAPI |
 | Exchange integration | CCXT |
 | Database | PostgreSQL (SQLAlchemy + Alembic) |
-| Cache | Redis |
-| Event bus | asyncio + queues |
+| Cache | none (Redis retired by ADR-049; config removal pending a post-pilot PR) |
 | Frontend | React |
 | Notifications | Telegram Bot API |
 | Secrets (local) | `.env` via python-dotenv |
