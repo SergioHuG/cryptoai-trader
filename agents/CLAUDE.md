@@ -2,21 +2,22 @@
 
 ## Purpose
 This module contains all AI agents. Each agent has a single responsibility.
-The coordinator synthesizes their outputs into a human-readable trade case.
+The coordinator sequences data → technical signal → risk gate; it does not synthesize or call an LLM (ADR-049).
 
 ## Agent Responsibilities
-| Agent | File | Responsibility |
+| Module | File | Responsibility |
 |---|---|---|
-| Coordinator | `coordinator.py` | LLM synthesizer — combines all signals into trade recommendation |
-| Technical | `technical.py` | EMA 9/21 crossover, RSI, volume filter calculations |
-| Sentiment | `sentiment.py` | Sentiment analysis from news/social sources |
-| Fundamental | `fundamental.py` | On-chain data, market cap trends, ecosystem health |
+| Coordinator | `coordinator.py` | Deterministic orchestrator: KrakenClient → TechnicalAnalyst → RiskGate. No LLM (ADR-049) |
+| Technical | `technical.py` | EMA 9/21 crossover, RSI, volume filter. Role: null benchmark S3 must beat (ADR-050) |
 | Risk Gate | `risk.py` | HARDCODED limits enforcement — final gate before execution |
+
+`sentiment.py` and `fundamental.py` are retired docstring stubs (ADR-049), deleted in a post-pilot PR.
+Sentiment may return only as a feature under `research/features/`, never as an agent.
 
 ## Critical Rules for This Module
 - `risk.py` constants are NEVER modified without explicit human instruction
 - The risk gate is NEVER bypassed — every signal passes through it
-- Agents run in PARALLEL via asyncio — coordinator waits for all before synthesizing
+- The coordinator runs sequentially; there is no event bus and no parallel agent fan-out (ADR-049)
 - Agents return structured Pydantic models, never raw dicts
 - Each agent must handle its own exceptions — one failing agent does not kill the pipeline
 
@@ -30,10 +31,9 @@ SIGNAL_TIMEOUT_SECONDS = 90
 
 ## Signal Flow
 ```
-technical.py ──┐
-sentiment.py ──┼──→ coordinator.py → risk.py → notifications/
-fundamental.py ┘
+technical.py ──► coordinator.py ──► risk.py ──► notifications/
 ```
+From S3 the coordinator consumes a `research.seam.SignalPacket` instead (ADR-008).
 
 ## Testing Requirements
 - `risk.py` requires 100% test coverage before any other agent is built
