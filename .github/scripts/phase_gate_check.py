@@ -9,7 +9,9 @@ this check relies on is a file the agent's PAT could ever touch, even
 indirectly).
 
 Two layered checks (locked 2026-07-27):
-  1. Per-task floor: PR coverage >= the task spec's dod.coverage_min_pct.
+  1. Per-task floor: line coverage of the task's own module (spec `module`)
+     >= the task spec's dod.coverage_min_pct. Whole-repo coverage is NOT
+     compared against this floor — that is check 2's job.
   2. Global ratchet: PR coverage and test count are both non-decreasing
      versus the integration branch (this PR must not make the whole suite
      worse, independent of whether the per-task floor was met). The
@@ -39,6 +41,15 @@ def load_coverage_percent(dir_path: Path, *, required: bool = True) -> float | N
         return None
     data = json.loads(cov_file.read_text())
     return float(data["totals"]["percent_covered"])
+
+
+def load_module_coverage_percent(dir_path: Path, module: str) -> float | None:
+    """Line coverage % of one file from coverage.json, or None if absent."""
+    data = json.loads((dir_path / "coverage.json").read_text())
+    entry = data.get("files", {}).get(module)
+    if entry is None:
+        return None
+    return float(entry["summary"]["percent_covered"])
 
 
 def load_test_count(dir_path: Path, *, required: bool = True) -> int | None:
@@ -120,12 +131,27 @@ def main() -> int:
             spec = load_spec(pr_dir, task_id)
             verify_branch_matches_spec(args.branch, spec)
             floor = float(spec.get("dod", {}).get("coverage_min_pct", 0))
-            print(f"Task {task_id} declared coverage floor: {floor:.2f}%")
-            if pr_coverage < floor:
+            module = spec.get("module")
+            print(f"Task {task_id} declared coverage floor: {floor:.2f}% (module: {module})")
+            if not module:
                 failures.append(
-                    f"PR coverage {pr_coverage:.2f}% is below task {task_id}'s declared "
-                    f"floor of {floor:.2f}% (spec dod.coverage_min_pct)."
+                    f"Task {task_id}'s spec has no `module` field — cannot apply the "
+                    f"per-task coverage floor."
                 )
+            else:
+                module_coverage = load_module_coverage_percent(pr_dir, module)
+                if module_coverage is None:
+                    failures.append(
+                        f"Task {task_id}'s module {module} is not in the PR's coverage.json "
+                        f"(file missing, or never imported by the test run)."
+                    )
+                else:
+                    print(f"  {module} coverage = {module_coverage:.2f}%")
+                    if module_coverage < floor:
+                        failures.append(
+                            f"{module} coverage {module_coverage:.2f}% is below task "
+                            f"{task_id}'s declared floor of {floor:.2f}% (spec dod.coverage_min_pct)."
+                        )
         except Violation as exc:
             failures.append(str(exc))
     else:
