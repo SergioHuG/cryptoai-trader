@@ -80,6 +80,10 @@ escalation_triggers:
   task-09; `__init__.py` exports are task-10. Three tasks build this one file additively.
 - **Task branch:** `feature/task-07-engine-wf`
 - **Depends on:** `task-06` (`storage.py`), merged to `feature/phase2-backtest`.
+- **Revision 2 (2026-12-19):** after the pilot's confirm-first STOP. Adds the missing `t1` input
+  to `run_walk_forward` (Contract, Behavior §1 and §4), pins the seam fixture and the spy-based
+  test harness, and states the coverage criterion as it is measured. No oracle value changes
+  except `fit_predict_returns_applies_sample_weight`, whose `train_pos` changed (see Fixture S).
 
 ## Contract
 
@@ -154,11 +158,14 @@ def run_walk_forward(
     X: pd.DataFrame,
     y: pd.Series,
     event_returns: pd.Series,
+    t1: pd.Series,
     config: "BacktestConfig",
     position_fn: Callable | None = None,
     sample_weight: pd.Series | None = None,
 ) -> BacktestResult:
     """Anchored, past-only walk-forward over config.n_wf_splits test blocks.
+    t1 holds each event's end time, indexed by t0 exactly like X (as cv_score
+    takes it: an explicit, required Series, never derived or defaulted).
     Returns a thin BacktestResult: dense single-column paths, the single-path
     sharpe and psr scalars, config_hash, created_at, and gates=None."""
     ...
@@ -194,9 +201,11 @@ fail-loud over silent fallback) but zero context on this module. Conventions are
 
 **1. Index-alignment validation (fail-loud).** At both entry points (`run_walk_forward` and
 `_fit_predict_returns`), the indexes of `X`, `y`, and `event_returns` must be **exactly equal** —
-same labels, same order. When `sample_weight` is provided, its index must match as well. Any
-mismatch raises `ValueError`. This mirrors the validation package's convention (`ValueError` for
-invalid inputs); `KeyError`/`FileNotFoundError` are storage-layer postures and do not apply here.
+same labels, same order. At `run_walk_forward`, the index of `t1` must match as well
+(`_fit_predict_returns` takes no `t1`; purge is the walk-forward's job). When `sample_weight` is
+provided, its index must match as well. Any mismatch raises `ValueError`. This mirrors the
+validation package's convention (`ValueError` for invalid inputs); `KeyError`/`FileNotFoundError`
+are storage-layer postures and do not apply here.
 
 **2. The shared seam, `_fit_predict_returns`.** The single helper all evaluation modes route
 through. Per Q14:
@@ -230,8 +239,9 @@ is the positions over `X.index` in `t0` order.
 **4. Purge and embargo.** For each split, call the kernel verbatim:
 `_purge_embargo(t1, test_times, bars, embargo_pct)` where
 
+- `t1` is `run_walk_forward`'s `t1` argument, passed through unchanged (full series, all events).
 - `test_times` is a **single-row** `pd.Series` for the split: index = group `i`'s first `t0`, value
-  = the maximum `t1` over group `i`'s events.
+  = the maximum `t1` over group `i`'s events, i.e. `t1.iloc[group_i_positions].max()`.
 - `bars` = the full event grid, `X.index`.
 - `embargo_pct` = `config.embargo_pct`.
 
@@ -275,12 +285,41 @@ receives a concrete callable — `position_fn` is required there, never `None`.
 
 Design-time, fixed values. These become the literal assertions in the commit-1 tests.
 
+### Test harness conventions
+
+- **Spy estimator.** Tests use a spy class that subclasses `sklearn.base.BaseEstimator` (so
+  `clone` can rebuild it from `get_params`). Because `clone` creates a new instance, recording is
+  **class-level**: each `fit` appends `(id(self), X.index.copy(), sample_weight)` to a class
+  attribute list, reset before each test. `predict` returns the fixture's stated sides.
+- **Train sets are read from the spy.** The engine exposes no train positions. Every assertion
+  about a train set (anchoring, purge equivalence, forwarded weights) reads the `X.index` (and
+  `sample_weight`) captured by the spy, in fit-call order: call 1 = split 1, call 2 = split 2.
+  `MyPipeline` with a single `clf` step passes `X` to the estimator unchanged, so the captured
+  index is the engine's train index.
+- **Positions vs labels.** Expected train sets stated as positions below are compared as labels:
+  `captured_index.equals(X.index[expected_positions])`.
+
+### Fixture S — the seam fixture
+
+Used by every `test_fit_predict_returns_*` test.
+
+```
+n_events      = 5, t0 = T0..T4
+event_returns = [0.02, -0.01, 0.03, 0.05, -0.04]
+train_pos     = [0, 1]      test_pos = [2, 3, 4]      (disjoint)
+stub estimator: predict() returns [+1, 0, -1] for the three test events
+```
+
+The seam does not purge and does not check that `train_pos` and `test_pos` are disjoint; callers own
+that. The fixture keeps them disjoint so no test depends on overlap behavior.
+
 ### Fixture A — the core walk-forward fixture
 
 Used by every `test_walk_forward_*` test except `scalars_exact`.
 
 ```
-n_events      = 9, t0 = nine ordered timestamps T0..T8, t1 non-overlapping (t1_k < t0_{k+1})
+n_events      = 9, t0 = nine ordered timestamps T0..T8, t1 non-overlapping (t1_k < t0_{k+1}),
+                passed as run_walk_forward's t1 argument, indexed by t0 exactly like X
 config        : n_wf_splits = 2, embargo_pct = 0.0
 array_split   : 9 positions into 3 groups -> [0,1,2], [3,4,5], [6,7,8]
 group 0       = train-only seed; split 1 test = [3,4,5]; split 2 test = [6,7,8]
@@ -293,20 +332,20 @@ the strictly-before candidates.
 
 | Case | Input | Expected Output | Rationale / Source |
 |---|---|---|---|
-| `fit_predict_returns_exact_bet_returns` | `test_pos=[2,3,4]`, `event_returns=[.02,-.01,.03,.05,-.04]`, stub predicts `[+1, 0, -1]` | Series `[0.03, 0.00, 0.04]` indexed `[T2, T3, T4]` | Hand-computed. `+1*.03=.03`, `0*.05=0`, `-1*-.04=.04`. Covers all three signed-unit positions (Q4) in one assertion. |
-| `fit_predict_returns_clones_estimator` | Spy estimator recording `fit` calls on itself | The passed-in instance's `fit` is **never** called (count `0`); the fitted object is a distinct clone | Q14 per-fold `sklearn.base.clone`. |
-| `fit_predict_returns_applies_sample_weight` | `sample_weight = [1,2,3,4,5]` (indexed as `X`), `train_pos=[0,1,2]` | Spy captures `sample_weight` values exactly `[1, 2, 3]` | Q14: `sample_weight.iloc[train_pos]`. |
-| `fit_predict_returns_none_sample_weight` | `sample_weight=None` | `fit` is called without a weight; call succeeds and returns the same bet returns as the weighted-path fixture | Q14 (MyPipeline None-safe superset). |
-| `fit_predict_returns_custom_position_fn` | `position_fn = lambda sides: sides * 2`, stub predicts `[+1, 0, -1]`, same returns as row 1 | Series `[0.06, 0.00, 0.08]` | Exactly 2x row 1. Pins that the seam is genuinely injectable (Q4). |
-| `fit_predict_returns_raises_on_index_misalignment` | `event_returns` reindexed so its labels differ from `X` | raises `ValueError` | Fail-loud contract, Behavior §1. |
+| `fit_predict_returns_exact_bet_returns` | Fixture S | Series `[0.03, 0.00, 0.04]` indexed `[T2, T3, T4]` | Hand-computed. `+1*.03=.03`, `0*.05=0`, `-1*-.04=.04`. Covers all three signed-unit positions (Q4) in one assertion. |
+| `fit_predict_returns_clones_estimator` | Fixture S, spy estimator (class-level recording, see harness conventions) | The spy's fit log has exactly **one** entry, and its `id` is **not** `id(passed_in_instance)`: the passed-in instance is never fitted; a distinct clone is | Q14 per-fold `sklearn.base.clone`. |
+| `fit_predict_returns_applies_sample_weight` | Fixture S, `sample_weight = [1,2,3,4,5]` (indexed as `X`) | Spy captures `sample_weight` values exactly `[1, 2]` | Q14: `sample_weight.iloc[train_pos]` with `train_pos=[0,1]`. |
+| `fit_predict_returns_none_sample_weight` | Fixture S, `sample_weight=None` | Spy captures `sample_weight is None`; call succeeds and returns the same bet returns as row 1 | Q14 (MyPipeline None-safe superset). |
+| `fit_predict_returns_custom_position_fn` | Fixture S, `position_fn = lambda sides: sides * 2` | Series `[0.06, 0.00, 0.08]` | Exactly 2x row 1. Pins that the seam is genuinely injectable (Q4). |
+| `fit_predict_returns_raises_on_index_misalignment` | Fixture S with `event_returns` reindexed so its labels differ from `X` | raises `ValueError` | Fail-loud contract, Behavior §1. |
 | `default_position_fn_signed_unit` | sides `[+1, -1, 0, +1]` | positions `[+1, -1, 0, +1]`, unchanged | Q4 signed-unit primary. |
-| `walk_forward_anchoring_past_only` | Fixture A | Split 1 train positions `[0,1,2]`; split 2 train positions `[0,1,2,3,4,5]` | Behavior §3. Expanding and strictly-before, both verified in one fixture. Split 2's train strictly contains split 1's. |
-| `walk_forward_purge_equivalence` | Fixture A, `embargo_pct = 0.0` | Engine's split-2 train index **equals** a direct call to `_purge_embargo(t1, test_times, bars, 0.0)` restricted to strictly-before candidates, where `test_times` is the single row `{T6: max(t1 over [6,7,8])}` and `bars = X.index` | Behavior §4. Guards the kernel coupling — the engine must not reimplement purge. |
+| `walk_forward_anchoring_past_only` | Fixture A | Spy fit call 1 captured index = `X.index[[0,1,2]]`; call 2 = `X.index[[0,1,2,3,4,5]]` | Behavior §3. Expanding and strictly-before, both verified in one fixture. Split 2's train strictly contains split 1's. |
+| `walk_forward_purge_equivalence` | Fixture A, `embargo_pct = 0.0` | Spy fit call 2 captured index **equals** a direct call to `_purge_embargo(t1, test_times, bars, 0.0)` restricted to strictly-before candidates, where `t1` is Fixture A's `t1`, `test_times` is the single row `{T6: max(t1 over [6,7,8])}` and `bars = X.index` | Behavior §4. Guards the kernel coupling — the engine must not reimplement purge. |
 | `walk_forward_single_dense_path` | Fixture A | `paths.shape == (6, 1)`; no NaN; index exactly `[T3..T8]` | Behavior §6. 6 = groups 1 and 2 (3 + 3). |
-| `walk_forward_forwards_sample_weight` | Fixture A plus `sample_weight = [1..9]` indexed as `X` | At split 2, the spy's captured weight is exactly `[1,2,3,4,5,6]` (`sample_weight.iloc[[0..5]]`) | Q14, verified at WF level rather than only at the seam. |
+| `walk_forward_forwards_sample_weight` | Fixture A plus `sample_weight = [1..9]` indexed as `X` | Spy fit call 2's captured weight is exactly `[1,2,3,4,5,6]` (`sample_weight.iloc[[0..5]]`) | Q14, verified at WF level rather than only at the seam. |
 | `walk_forward_thin_result` | Fixture A | `result.gates is None`; `result.config_hash == config.config_hash()`; `isinstance(result.created_at, pd.Timestamp)` | Behavior §6. Pins the thin-result decision structurally. |
 | `walk_forward_scalars_exact` | Fixture A | `result.sharpe == pytest.approx(0.2279330, abs=1e-6)`; `result.psr == pytest.approx(metrics.psr(dense_path_values, sr_star=0.0), abs=1e-12)` | Dense path `[0.05,-0.04,0.01,0.02,-0.03,0.04]`; mean `0.0083333333`, `std(ddof=1) 0.0365604522`, SR `0.2279329939`. See the PSR note below. |
-| `walk_forward_raises_on_misalignment` | Fixture A with `y` reindexed to differ from `X` | raises `ValueError` | Fail-loud contract, Behavior §1, at the public entry point. |
+| `walk_forward_raises_on_misalignment` | Fixture A, two cases in one test: (a) `y` reindexed to differ from `X`; (b) `t1` reindexed to differ from `X` | each case raises `ValueError` | Fail-loud contract, Behavior §1, at the public entry point. Case (b) pins `t1` into the alignment check. |
 | `result_dataclasses_frozen` | Assign to `BacktestResult.sharpe` and to `GateResult.verdict` | both raise `dataclasses.FrozenInstanceError` | Frozen dataclasses, Contract above. |
 
 ### PSR oracle note
@@ -333,8 +372,9 @@ implementation. Pinning `psr` as a wiring assertion is the honest form of this o
       red for the right reason (`ImportError`/`AttributeError` on the not-yet-written module, not a
       logic bug in a test).
 - [ ] Commit 2: `backtest/engine.py` only. No test file touched. Docker green.
-- [ ] Coverage of `backtest/engine.py` >= 100%, zero pragmas — genuinely unreachable branches are
-      deleted, not pragma'd.
+- [ ] Line coverage of `backtest/engine.py` is 100%: its row in `--cov-report=term-missing` shows
+      `Miss = 0`. (Branch coverage is not enabled in `.coveragerc` and is not part of this
+      criterion.) Zero pragmas — genuinely unreachable lines are deleted, not pragma'd.
 - [ ] `scripts/test.sh tests/backtest/test_engine.py` passes clean.
 - [ ] `backtest/engine.py` imports nothing from `backtest.ledger`, `backtest.storage`,
       `backtest.paths`, or `backtest.synthetic` — those arrive in task-08/09.
