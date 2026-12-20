@@ -34,6 +34,7 @@ test_manifest:
       - test_walk_forward_thin_result
       - test_walk_forward_scalars_exact
       - test_walk_forward_raises_on_misalignment
+      - test_walk_forward_raises_on_empty_train
       - test_result_dataclasses_frozen
 
 dod:
@@ -56,6 +57,10 @@ out_of_scope:
   - "backtest/__init__.py public API exports — that is task-10."
   - "Any change to research/validation/* — _purge_embargo and MyPipeline are imported and used as-is,
      never modified."
+  - "Validating t1 values against the bar grid. An off-grid t1 (not a label in X.index) makes the
+     kernel's embargo lookup return NaT, which silently disables purge and embargo; the same gap
+     exists in both research/validation CV splitters. It is recorded separately and fixed in the
+     kernel, not here. This task's fixtures keep every t1 on the grid."
 
 escalation_triggers:
   - "_purge_embargo's actual signature in research/validation/purge.py differs from the one pinned in
@@ -67,8 +72,10 @@ escalation_triggers:
   - "A new third-party dependency would be required."
   - "A test declared in test_manifest cannot be written to assert its stated oracle without first
      changing the Contract signatures."
-  - "The boundary rule in Behavior §3 produces an empty train set for any split in the designed
-     fixtures (it should not, by construction — if it does, the rule or the fixture is wrong)."
+  - "The boundary rule in Behavior §3 produces an empty pre-purge train set for any split in the
+     designed fixtures (it should not, by construction — if it does, the rule or the fixture is
+     wrong). The empty post-purge train set in walk_forward_raises_on_empty_train is designed and
+     is not this trigger."
 ---
 
 # Task 07: `backtest/engine.py` — shared seam + walk-forward
@@ -84,6 +91,11 @@ escalation_triggers:
   to `run_walk_forward` (Contract, Behavior §1 and §4), pins the seam fixture and the spy-based
   test harness, and states the coverage criterion as it is measured. No oracle value changes
   except `fit_predict_returns_applies_sample_weight`, whose `train_pos` changed (see Fixture S).
+- **Revision 3 (2026-12-19):** after the re-fire's confirm-first STOP. Behavior §5's `ValueError`
+  was unreachable by the 15 manifest tests, so 100% line coverage was impossible without a pragma.
+  Adds a 16th test, `walk_forward_raises_on_empty_train`. Pins Fixture A's `t1_k = t0_k` (on-grid;
+  an off-grid `t1` silently disables the kernel's purge, see `out_of_scope`). Corrects the Fixture A
+  usage line. No existing oracle value changes.
 
 ## Contract
 
@@ -315,10 +327,12 @@ that. The fixture keeps them disjoint so no test depends on overlap behavior.
 
 ### Fixture A — the core walk-forward fixture
 
-Used by every `test_walk_forward_*` test except `scalars_exact`.
+Used by every `test_walk_forward_*` test. `raises_on_empty_train` uses it with the one `t1` override
+stated in its row.
 
 ```
-n_events      = 9, t0 = nine ordered timestamps T0..T8, t1 non-overlapping (t1_k < t0_{k+1}),
+n_events      = 9, t0 = nine ordered timestamps T0..T8
+t1            = t0 exactly (t1_k = t0_k): on the bar grid, zero-length, non-overlapping;
                 passed as run_walk_forward's t1 argument, indexed by t0 exactly like X
 config        : n_wf_splits = 2, embargo_pct = 0.0
 array_split   : 9 positions into 3 groups -> [0,1,2], [3,4,5], [6,7,8]
@@ -327,8 +341,9 @@ event_returns = [0.02, -0.01, 0.03, 0.05, -0.04, 0.01, 0.02, -0.03, 0.04]
 stub estimator: predict() returns +1 for every test event
 ```
 
-With `embargo_pct = 0.0` and non-overlapping `t1`, purge removes nothing, so train sets are exactly
-the strictly-before candidates.
+With `embargo_pct = 0.0` and `t1 = t0`, purge removes nothing, so train sets are exactly the
+strictly-before candidates. Every `t1` must be a label in `X.index`: an off-grid `t1` (for example
+`t0 + 12h`) passes no error but silently turns purge and embargo off in the kernel.
 
 | Case | Input | Expected Output | Rationale / Source |
 |---|---|---|---|
@@ -346,6 +361,7 @@ the strictly-before candidates.
 | `walk_forward_thin_result` | Fixture A | `result.gates is None`; `result.config_hash == config.config_hash()`; `isinstance(result.created_at, pd.Timestamp)` | Behavior §6. Pins the thin-result decision structurally. |
 | `walk_forward_scalars_exact` | Fixture A | `result.sharpe == pytest.approx(0.2279330, abs=1e-6)`; `result.psr == pytest.approx(metrics.psr(dense_path_values, sr_star=0.0), abs=1e-12)` | Dense path `[0.05,-0.04,0.01,0.02,-0.03,0.04]`; mean `0.0083333333`, `std(ddof=1) 0.0365604522`, SR `0.2279329939`. See the PSR note below. |
 | `walk_forward_raises_on_misalignment` | Fixture A, two cases in one test: (a) `y` reindexed to differ from `X`; (b) `t1` reindexed to differ from `X` | each case raises `ValueError` | Fail-loud contract, Behavior §1, at the public entry point. Case (b) pins `t1` into the alignment check. |
+| `walk_forward_raises_on_empty_train` | Fixture A with `t1` for events 0–2 set to `T3` (still on the grid); events 3–8 keep `t1 = t0` | raises `ValueError` at split 1, and the spy's fit log is empty (no fit ran) | Behavior §5. Split 1's `test_times` is `{T3: T5}`; each of events 0–2 now ends at `T3`, inside `[T3, T5]`, so the kernel purges all three and split 1's train set is empty. Makes §5's raise reachable, which 100% line coverage requires. |
 | `result_dataclasses_frozen` | Assign to `BacktestResult.sharpe` and to `GateResult.verdict` | both raise `dataclasses.FrozenInstanceError` | Frozen dataclasses, Contract above. |
 
 ### PSR oracle note
@@ -368,7 +384,7 @@ implementation. Pinning `psr` as a wiring assertion is the honest form of this o
 
 ## Definition of Done
 
-- [ ] Commit 1: `tests/backtest/test_engine.py` with exactly the 15 functions in `test_manifest`,
+- [ ] Commit 1: `tests/backtest/test_engine.py` with exactly the 16 functions in `test_manifest`,
       red for the right reason (`ImportError`/`AttributeError` on the not-yet-written module, not a
       logic bug in a test).
 - [ ] Commit 2: `backtest/engine.py` only. No test file touched. Docker green.
