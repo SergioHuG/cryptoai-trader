@@ -1,14 +1,17 @@
-"""Backtest engine -- shared fit/predict seam + walk-forward (Phase 2, task-07).
+"""Backtest engine -- shared fit/predict seam, walk-forward and CPCV (Phase 2,
+task-07 and task-08).
 
 Built additively across three tasks (DEC-2): this file holds the result types,
 the single ``_fit_predict_returns`` seam every evaluation mode routes through
-(Q14), and the anchored walk-forward entry point. ``run_cpcv`` arrives in
-task-08; ``run_synthetic``, gate assembly and ledger integration in task-09.
+(Q14), the anchored walk-forward entry point (task-07) and the CPCV entry
+point ``run_cpcv`` (task-08). ``run_synthetic``, gate assembly and ledger
+integration arrive in task-09.
 
 Flagged AFML divergences (both deliberate, see backtest/CLAUDE.md):
   * per-fold ``sklearn.base.clone`` instead of ``cv_score``'s re-fit posture;
   * ``predict()`` only -- never ``predict_proba`` (signed-unit primary, Q4).
 """
+import itertools
 from dataclasses import dataclass
 from enum import Enum
 from typing import Callable
@@ -19,14 +22,17 @@ from sklearn.base import clone
 
 from research.validation.purge import _purge_embargo  # private, deliberate (Q6)
 from research.validation.cv import MyPipeline  # public (Q14)
+from research.validation.cpcv import CombinatorialPurgedKFold  # public (Q5)
 from backtest.config import BacktestConfig
 from backtest.metrics import sharpe, psr
+from backtest.paths import reconstruct_paths
 
 __all__ = [
     "GateState",
     "GateResult",
     "BacktestResult",
     "run_walk_forward",
+    "run_cpcv",
 ]
 
 
@@ -163,5 +169,79 @@ def run_walk_forward(
         paths=pd.DataFrame({0: dense}),
         sharpe=sharpe(values),
         psr=psr(values, sr_star=config.psr_benchmark),
+        gates=None,
+    )
+
+
+def run_cpcv(
+    estimator,
+    X: pd.DataFrame,
+    y: pd.Series,
+    event_returns: pd.Series,
+    t1: pd.Series,
+    config: "BacktestConfig",
+    position_fn: Callable | None = None,
+    sample_weight: pd.Series | None = None,
+) -> BacktestResult:
+    """Combinatorial purged cross-validation (AFML Ch.12) over
+    C(config.n_groups, config.n_test_groups) splits, driven by
+    CombinatorialPurgedKFold. t1 holds each event's end time, indexed by t0
+    exactly like X: an explicit, required Series, never derived or defaulted.
+    Returns a thin BacktestResult: the dense phi-column paths matrix from
+    reconstruct_paths, the median per-path sharpe and median per-path psr
+    scalars, config_hash, created_at, and gates=None.
+
+    For CPCV, ``sharpe`` and ``psr`` mean "median across the phi paths"
+    (np.median: the midpoint of the two middle paths when phi is even; the
+    two medians are taken independently and may come from different paths).
+    For walk-forward the same fields mean "the single path"."""
+    _check_aligned(
+        X, y=y, event_returns=event_returns, t1=t1, sample_weight=sample_weight
+    )
+    if position_fn is None:
+        position_fn = _default_position_fn
+
+    splitter = CombinatorialPurgedKFold(
+        n_groups=config.n_groups,
+        n_test_groups=config.n_test_groups,
+        t1=t1,
+        embargo_pct=config.embargo_pct,
+    )
+    # Group-space re-split, inline (Q5); paired by index with the splitter's
+    # canonical combination order (§6).
+    group_positions = np.array_split(np.arange(len(X)), config.n_groups)
+    combos = itertools.combinations(range(config.n_groups), config.n_test_groups)
+
+    per_split_group_returns = {}
+    for split_idx, ((train_pos, test_pos), combo) in enumerate(
+        zip(splitter.split(X), combos)
+    ):
+        if len(train_pos) == 0:
+            raise ValueError(
+                f"run_cpcv: split {split_idx} (test groups {combo}) has an empty "
+                f"train set after purge/embargo -- purging consumed every event."
+            )
+        bet_returns = _fit_predict_returns(
+            estimator, X, y, event_returns, train_pos, test_pos,
+            position_fn, sample_weight,
+        )
+        per_split_group_returns[split_idx] = {
+            g: bet_returns.loc[X.index[group_positions[g]]] for g in combo
+        }
+
+    paths = reconstruct_paths(
+        per_split_group_returns, config.n_groups, config.n_test_groups
+    )
+    path_sharpes = [sharpe(paths[j].to_numpy()) for j in paths.columns]
+    path_psrs = [
+        psr(paths[j].to_numpy(), sr_star=config.psr_benchmark)
+        for j in paths.columns
+    ]
+    return BacktestResult(
+        config_hash=config.config_hash(),
+        created_at=pd.Timestamp.now(tz="UTC"),
+        paths=paths,
+        sharpe=float(np.median(path_sharpes)),
+        psr=float(np.median(path_psrs)),
         gates=None,
     )
