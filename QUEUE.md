@@ -8,7 +8,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 |---|---|---|---|
 | task-07 | `backtest/engine.py` (`_fit_predict_returns`, `run_walk_forward`) | `docs/agent/specs/task-07.md` | DONE |
 | task-08 | `backtest/engine.py` (`run_cpcv`) | `docs/agent/specs/task-08.md` | DONE |
-| task-09 | `backtest/engine.py` (`run_synthetic`, gate assembly, ledger) | `docs/agent/specs/task-09.md` | SPEC READY |
+| task-09 | `backtest/engine.py` (`run_synthetic`, gate assembly, ledger) | `docs/agent/specs/task-09.md` | DONE |
 | task-12 | `backtest/ledger.py` + `backtest/storage.py` (trial identity, benchmark tag) | `docs/agent/specs/task-12.md` | DONE |
 | task-10 | `backtest/__init__.py` | _not yet written_ | QUEUED |
 | task-11 | `research/validation` (`_purge_embargo`, CV splitters) | _not yet written_ | QUEUED |
