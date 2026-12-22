@@ -5,18 +5,24 @@ an HDFStore; ``ledger.py`` stays pure compute, no I/O.
 Local key constants live here deliberately, NOT in ``data/hdf5_keys.py``
 (Step 0c): those are a symbol/threshold -> group-name convention for the
 bars/labels file, a different axis entirely. Backtest is keyed by
-``config_hash`` (results) and ``trial_id`` (ledger entries) against its
-own store, ``backtest/results/backtest.h5``, with two top-level
-namespaces:
+``config_hash`` (results) and ``trial_id`` (ledger entries), with two
+top-level namespaces:
 
     /ledger/trial_{trial_id}   -- one entry per real-data trial (append-only)
     /results/cfg_{config_hash} -- one entry per distinct config's verdict
 
+The trial ledger lives in its own file, ``backtest/results/ledger.h5``
+(tracked in git, ADR-053), separate from the results store,
+``backtest/results/backtest.h5`` (ignored). Every function here takes
+the store path from its caller; no path constant is defined here.
+
 The ledger is append-ONLY by design (the "you can't hide trials" ethic,
 Q11): :func:`append_trial` raises rather than overwrite if a
 ``trial_id`` already exists, and no function here ever drops a trial
-based on ``config_hash`` collisions -- deduping by ``config_hash`` is
-:mod:`backtest.ledger`'s reduction-time concern, not a storage-time one.
+based on identity collisions -- deduping by ``(strategy_id,
+config_hash)`` (benchmarks skipped) is :mod:`backtest.ledger`'s
+reduction-time concern, not a storage-time one. Benchmark records are
+stored and loaded like any other.
 Re-running the same config on purpose is a normal, expected event that
 must still show up in the physical record; only :func:`backtest.ledger.n_trials`
 et al. treat it as superseded.
@@ -63,8 +69,9 @@ def append_trial(record: TrialRecord, store_path: Path) -> None:
     run), never a legitimate re-run (re-runs get a fresh trial_id and
     are handled by dedup at read time).
 
-    Persists ``record.returns`` as the table body; every other field is
-    written as a ``storer.attrs`` scalar.
+    Persists ``record.returns`` as the table body; every other field
+    (including ``strategy_id`` and ``is_benchmark``) is written as a
+    ``storer.attrs`` scalar.
 
     Raises
     ------
@@ -90,13 +97,18 @@ def append_trial(record: TrialRecord, store_path: Path) -> None:
         storer.attrs["mode"] = record.mode
         storer.attrs["sharpe"] = record.sharpe
         storer.attrs["n_bets"] = record.n_bets
+        storer.attrs["strategy_id"] = record.strategy_id
+        storer.attrs["is_benchmark"] = record.is_benchmark
 
 
 def load_ledger(store_path: Path) -> list:
     """Load every trial ever appended, as a ``list[TrialRecord]`` --
-    deduping (by ``config_hash``, latest ``created_at`` wins) is
+    deduping (by ``(strategy_id, config_hash)``, CPCV before walk-forward,
+    then latest ``created_at``; benchmarks skipped) is
     :mod:`backtest.ledger`'s job, not this function's; this returns the
-    full, undeduped physical record.
+    full, undeduped physical record, benchmark records included.
+    ``strategy_id`` and ``is_benchmark`` are normalized with ``str`` and
+    ``bool`` because pytables can return numpy scalars.
 
     Raises
     ------
@@ -123,6 +135,8 @@ def load_ledger(store_path: Path) -> list:
                     sharpe=float(attrs["sharpe"]),
                     n_bets=int(attrs["n_bets"]),
                     returns=returns,
+                    strategy_id=str(attrs["strategy_id"]),
+                    is_benchmark=bool(attrs["is_benchmark"]),
                 )
             )
     if not records:
