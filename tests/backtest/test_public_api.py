@@ -33,9 +33,12 @@ OWNERS = {
     "GateResult": backtest.engine,
     "GateState": backtest.engine,
     "evaluate_gates": backtest.engine,
+    "load_run": backtest.engine,
+    "load_verdicts": backtest.engine,
     "run_cpcv": backtest.engine,
     "run_synthetic": backtest.engine,
     "run_walk_forward": backtest.engine,
+    "save_verdict": backtest.engine,
     "TrialRecord": backtest.ledger,
     "append_trial": backtest.storage,
     "load_ledger": backtest.storage,
@@ -91,7 +94,7 @@ def _file_state(path):
 
 
 def test_all_is_the_locked_export_list():
-    assert len(backtest.__all__) == 11
+    assert len(backtest.__all__) == 14
     assert set(backtest.__all__) == set(OWNERS)
 
 

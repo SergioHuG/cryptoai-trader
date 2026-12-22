@@ -1,65 +1,77 @@
-"""backtest.storage -- HDF5 append/load for the trial ledger and result
-verdicts (Phase 2, Task 6). The only module in ``backtest/`` that opens
-an HDFStore; ``ledger.py`` stays pure compute, no I/O.
+"""backtest.storage -- HDF5 append/load for the trial ledger, saved runs
+and verdict snapshots (Phase 2, Task 6; run store in task-13, ADR-055).
+The only module in ``backtest/`` that opens an HDFStore; ``ledger.py``
+stays pure compute, no I/O.
 
 Local key constants live here deliberately, NOT in ``data/hdf5_keys.py``
 (Step 0c): those are a symbol/threshold -> group-name convention for the
 bars/labels file, a different axis entirely. Backtest is keyed by
-``config_hash`` (results) and ``trial_id`` (ledger entries), with two
-top-level namespaces:
+``trial_id`` throughout, with three top-level namespaces:
 
-    /ledger/trial_{trial_id}   -- one entry per real-data trial (append-only)
-    /results/cfg_{config_hash} -- one entry per distinct config's verdict
+    /ledger/trial_{trial_id}   -- one entry per real-data trial
+    /runs/trial_{trial_id}     -- that trial's full paths matrix and scalars
+    /verdicts/trial_{trial_id}/at_{evaluated_at.value}
+                               -- one dated gate evaluation of that trial
+
+Runs and verdicts are not keyed by ``config_hash``: a candidate and its
+benchmark must share one, so a config-keyed store would keep only one of
+them (ADR-055).
 
 The trial ledger lives in its own file, ``backtest/results/ledger.h5``
-(tracked in git, ADR-053), separate from the results store,
+(tracked in git, ADR-053), separate from the run store,
 ``backtest/results/backtest.h5`` (ignored). Every function here takes
 the store path from its caller; no path constant is defined here.
 
-The ledger is append-ONLY by design (the "you can't hide trials" ethic,
-Q11): :func:`append_trial` raises rather than overwrite if a
-``trial_id`` already exists, and no function here ever drops a trial
-based on identity collisions -- deduping by ``(strategy_id,
-config_hash)`` (benchmarks skipped) is :mod:`backtest.ledger`'s
-reduction-time concern, not a storage-time one. Benchmark records are
-stored and loaded like any other.
+Everything here is append-ONLY by design. For the ledger that is the
+"you can't hide trials" ethic (Q11): :func:`append_trial` raises rather
+than overwrite if a ``trial_id`` already exists, and no function here
+ever drops a trial based on identity collisions -- deduping by
+``(strategy_id, config_hash)`` (benchmarks skipped) is
+:mod:`backtest.ledger`'s reduction-time concern, not a storage-time one.
+Benchmark records are stored and loaded like any other.
 Re-running the same config on purpose is a normal, expected event that
 must still show up in the physical record; only :func:`backtest.ledger.n_trials`
 et al. treat it as superseded.
 
-``load_ledger``/``load_result`` fail loud on a missing store or missing
-key -- the same posture ``research.labels.storage.load_labels`` uses,
-for the same reason: a lookup by a specific identity (a trial_id or a
-config_hash) is almost always a typo when absent, not a resumable
-checkpoint.
+A stored verdict is history, not the current answer: DSR and PBO change
+as the ledger grows (ADR-055). This module only stores and returns the
+payload; its meaning belongs to :mod:`backtest.engine`.
+
+The load functions fail loud on a missing store or missing key -- the
+same posture ``research.labels.storage.load_labels`` uses, for the same
+reason: a lookup by a specific identity (a trial_id) is almost always a
+typo when absent, not a resumable checkpoint.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pandas as pd
 
 from backtest.ledger import TrialRecord
 
-__all__ = ["append_trial", "load_ledger", "save_result", "load_result"]
+__all__ = [
+    "append_trial",
+    "load_ledger",
+    "append_run",
+    "load_run_entry",
+    "append_verdict",
+    "load_verdict_entries",
+]
 
 _HDF5_COMPLEVEL: int = 5
 _HDF5_COMPLIB: str = "blosc"
 
 _LEDGER_PREFIX: str = "/ledger/trial_"
-_RESULTS_PREFIX: str = "/results/cfg_"
+_RUNS_PREFIX: str = "/runs/trial_"
+_VERDICTS_PREFIX: str = "/verdicts/trial_"
 
 
 def _trial_key(trial_id: str) -> str:
     """Return the full HDFStore key for a trial. Example:
     '/ledger/trial_a1b2c3d4'."""
     return f"{_LEDGER_PREFIX}{trial_id}"
-
-
-def _result_key(config_hash: str) -> str:
-    """Return the full HDFStore key for a result. Example:
-    '/results/cfg_2e31b10f8bf7'."""
-    return f"{_RESULTS_PREFIX}{config_hash}"
 
 
 def append_trial(record: TrialRecord, store_path: Path) -> None:
@@ -146,93 +158,112 @@ def load_ledger(store_path: Path) -> list:
     return records
 
 
-def save_result(
-    paths: pd.DataFrame,
-    config_hash: str,
-    created_at,
-    metadata: dict,
-    store_path: Path,
-    overwrite: bool = True,
+def _append_entry(
+    key: str, body: pd.DataFrame | pd.Series, payload: dict, store_path: Path
 ) -> None:
-    """Persist a backtest verdict's dense ``paths`` matrix, keyed by
-    ``config_hash``.
-
-    ``paths`` columns are integer ``path_id``s (per
-    :func:`backtest.paths.reconstruct_paths`) -- stored WITHOUT
-    ``data_columns`` (pytables' table format rejects non-string column
-    labels for indexed data columns; whole-frame load is all this ever
-    needs, so columnar querying is not a loss).
-
-    Overwrite-by-default (``overwrite=True``): a config's verdict is
-    deterministic given the same trial population, so re-saving is
-    either a no-op or an intentional refresh. ``overwrite=False`` raises
-    :class:`KeyError` if the key already exists.
-
-    Parameters
-    ----------
-    paths:
-        The dense OOS path matrix (WF: 1 column; CPCV: phi columns; MC:
-        n_sims columns).
-    config_hash:
-        The :class:`~backtest.config.BacktestConfig` recipe hash --
-        the storage key.
-    created_at:
-        Timestamp of this verdict (any value ``pd.Timestamp`` accepts).
-    metadata:
-        The verdict's scalars/tri-states/per-mode breakdown -- whatever
-        shape ``engine.py``'s ``BacktestResult`` settles on; stored
-        as-is as a ``storer.attrs`` dict.
-    """
-    key = _result_key(config_hash)
+    """Write ``body`` as a table at ``key`` with ``payload`` as JSON text in
+    one ``storer.attrs`` entry. Raises ``KeyError`` if ``key`` already exists.
+    The payload is serialized first, so a bad one leaves nothing behind."""
+    text = json.dumps(payload)
     mode = "a" if store_path.exists() else "w"
     with pd.HDFStore(
         store_path, mode=mode, complevel=_HDF5_COMPLEVEL, complib=_HDF5_COMPLIB
     ) as store:
         if key in store:
-            if not overwrite:
-                raise KeyError(
-                    f"save_result: result already stored at {key!r} and "
-                    f"overwrite=False."
-                )
-            store.remove(key)
-        store.put(key, paths, format="table")
-        storer = store.get_storer(key)
-        storer.attrs["config_hash"] = config_hash
-        storer.attrs["created_at"] = pd.Timestamp(created_at).isoformat()
-        storer.attrs["metadata"] = dict(metadata)
+            raise KeyError(
+                f"{key!r} already exists in {store_path} -- the run store is "
+                f"append-only."
+            )
+        store.put(key, body, format="table")
+        store.get_storer(key).attrs["payload"] = text
 
 
-def load_result(config_hash: str, store_path: Path) -> tuple:
-    """Load a previously saved verdict for ``config_hash``.
+def _open_existing(store_path: Path) -> pd.HDFStore:
+    """Open ``store_path`` read-only; raise rather than create it."""
+    if not store_path.exists():
+        raise FileNotFoundError(f"No HDF5 store at {store_path}.")
+    return pd.HDFStore(store_path, mode="r")
 
-    Returns
-    -------
-    tuple[pd.DataFrame, dict]
-        ``(paths, info)`` -- ``info`` contains ``config_hash``,
-        ``created_at`` (as a ``pd.Timestamp``), and every key from the
-        original ``metadata`` dict, merged flat.
+
+def _read_payload(store: pd.HDFStore, key: str) -> dict:
+    """Parse the JSON payload at ``key``; pytables can return numpy.str_."""
+    return json.loads(str(store.get_storer(key).attrs["payload"]))
+
+
+def append_run(
+    trial_id: str, paths: pd.DataFrame, payload: dict, store_path: Path
+) -> None:
+    """Save one run's dense ``paths`` matrix and JSON-serializable ``payload``
+    under its ``trial_id`` (ADR-055).
+
+    ``paths`` columns are integer ``path_id``s, so the table is stored WITHOUT
+    ``data_columns`` (pytables rejects non-string labels there).
+
+    Raises
+    ------
+    KeyError
+        If a run is already saved for ``trial_id`` (append-only).
+    """
+    _append_entry(f"{_RUNS_PREFIX}{trial_id}", paths, payload, store_path)
+
+
+def load_run_entry(trial_id: str, store_path: Path) -> tuple[pd.DataFrame, dict]:
+    """Return ``(paths, payload)`` as saved by :func:`append_run`. The index
+    ``freq`` is not kept by HDF5.
 
     Raises
     ------
     FileNotFoundError
         If ``store_path`` does not exist.
     KeyError
-        If no result was ever saved for this ``config_hash``.
+        If no run is saved for ``trial_id``.
     """
-    if not store_path.exists():
-        raise FileNotFoundError(f"No HDF5 store at {store_path}.")
-    key = _result_key(config_hash)
-    with pd.HDFStore(store_path, mode="r") as store:
+    key = f"{_RUNS_PREFIX}{trial_id}"
+    with _open_existing(store_path) as store:
         if key not in store:
             raise KeyError(
-                f"load_result: no result stored at {key!r} for "
-                f"config_hash={config_hash!r}."
+                f"load_run_entry: no run saved for trial_id={trial_id!r} in "
+                f"{store_path}."
             )
-        paths = store[key]
-        attrs = store.get_storer(key).attrs
-        info = {
-            "config_hash": str(attrs["config_hash"]),
-            "created_at": pd.Timestamp(str(attrs["created_at"])),
-            **dict(attrs["metadata"]),
-        }
-    return paths, info
+        return store[key], _read_payload(store, key)
+
+
+def append_verdict(
+    trial_id: str, evaluated_at: pd.Timestamp, payload: dict, store_path: Path
+) -> None:
+    """Save one dated gate evaluation of ``trial_id`` (ADR-055). A trial can
+    hold many, one per ``evaluated_at``.
+
+    Raises
+    ------
+    KeyError
+        If this trial already has an entry at ``evaluated_at`` (append-only).
+    """
+    stamp = evaluated_at.value
+    _append_entry(
+        f"{_VERDICTS_PREFIX}{trial_id}/at_{stamp}", pd.Series([stamp]), payload,
+        store_path,
+    )
+
+
+def load_verdict_entries(trial_id: str, store_path: Path) -> list[dict]:
+    """Return every verdict payload saved for exactly ``trial_id``, oldest
+    evaluation first, whatever order they were appended in.
+
+    Raises
+    ------
+    FileNotFoundError
+        If ``store_path`` does not exist.
+    KeyError
+        If no verdict is saved for ``trial_id``.
+    """
+    prefix = f"{_VERDICTS_PREFIX}{trial_id}/at_"
+    with _open_existing(store_path) as store:
+        keys = [key for key in store.keys() if key.startswith(prefix)]
+        if not keys:
+            raise KeyError(
+                f"load_verdict_entries: no verdict saved for "
+                f"trial_id={trial_id!r} in {store_path}."
+            )
+        keys.sort(key=lambda key: int(key.removeprefix(prefix)))
+        return [_read_payload(store, key) for key in keys]

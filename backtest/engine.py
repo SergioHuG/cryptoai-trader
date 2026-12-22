@@ -1,12 +1,19 @@
 """Backtest engine -- shared fit/predict seam, walk-forward, CPCV, synthetic
-null, trial registration and gates (Phase 2, task-07 through task-09).
+null, trial registration, gates and the run store (Phase 2, task-07 through
+task-09, and task-13).
 
-Built additively across three tasks (DEC-2): this file holds the result types,
+Built additively (DEC-2): this file holds the result types,
 the single ``_fit_predict_returns`` seam every evaluation mode routes through
 (Q14), the anchored walk-forward entry point (task-07), the CPCV entry
 point ``run_cpcv`` (task-08), and in task-09 trial registration on both,
 the ``run_synthetic`` O-U null and ``evaluate_gates`` (PSR / DSR / PBO /
 must-beat-benchmark).
+
+Task-13 adds the run store (ADR-055): every registered run is saved by
+trial_id in ``backtest.h5``, next to the ledger in use, and ``load_run``
+rebuilds it with ``gates=None``. DSR and PBO change as the ledger grows, so the
+current verdict always comes from ``evaluate_gates``; ``save_verdict`` and
+``load_verdicts`` keep dated snapshots, which are history.
 
 Flagged AFML divergences (both deliberate, see backtest/CLAUDE.md):
   * per-fold ``sklearn.base.clone`` instead of ``cv_score``'s re-fit posture;
@@ -14,7 +21,7 @@ Flagged AFML divergences (both deliberate, see backtest/CLAUDE.md):
 """
 import itertools
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from enum import Enum
 from pathlib import Path
 from typing import Callable
@@ -30,7 +37,14 @@ from backtest.config import BacktestConfig
 from backtest.ledger import TrialRecord, assemble_matrix, n_trials, sr_variance
 from backtest.metrics import deflated_sharpe, pbo, psr, sharpe
 from backtest.paths import reconstruct_paths
-from backtest.storage import append_trial, load_ledger
+from backtest.storage import (
+    append_run,
+    append_trial,
+    append_verdict,
+    load_ledger,
+    load_run_entry,
+    load_verdict_entries,
+)
 from backtest.synthetic import fit_ou, simulate
 
 __all__ = [
@@ -41,12 +55,18 @@ __all__ = [
     "run_cpcv",
     "run_synthetic",
     "evaluate_gates",
+    "load_run",
+    "save_verdict",
+    "load_verdicts",
     "DEFAULT_LEDGER_PATH",
 ]
 
 # Repo-relative trial ledger, tracked in git (ADR-053). Read at call time,
 # never bound as a parameter default, so callers and tests can redirect it.
 DEFAULT_LEDGER_PATH = Path(__file__).resolve().parent / "results" / "ledger.h5"
+
+# The GateResult fields holding a GateState, stored by value in a snapshot.
+_STATE_FIELDS = ("psr", "dsr", "pbo", "benchmark")
 
 
 class GateState(Enum):
@@ -67,6 +87,13 @@ class GateResult:
     verdict: str
     benchmark: GateState | None = None      # None = not assembled; UNAVAILABLE = computed
     psr_min_path: float | None = None       # reported only, never gates
+    dsr_value: float | None = None          # median per-path DSR
+    pbo_value: float | None = None
+    benchmark_psr: float | None = None      # median paired PSR against the benchmark
+    n_trials: int | None = None             # N when the gates were assembled
+    sr_variance: float | None = None        # V when the gates were assembled
+    benchmark_trial_id: str | None = None
+    evaluated_at: pd.Timestamp | None = None
 
 
 @dataclass(frozen=True)
@@ -133,11 +160,22 @@ def _default_position_fn(sides):
     return sides
 
 
+def _ledger_in_use(ledger_path: Path | None) -> Path:
+    """ledger_path when given, else DEFAULT_LEDGER_PATH read at call time."""
+    return ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH
+
+
+def _run_store(ledger_path: Path | None) -> Path:
+    """The run store: backtest.h5 beside the ledger in use (ADR-055)."""
+    return _ledger_in_use(ledger_path).parent / "backtest.h5"
+
+
 def _register_trial(
     result: BacktestResult,
     mode: str,
     estimator,
     X: pd.DataFrame,
+    config: "BacktestConfig",
     register_trial: bool,
     strategy_id: str | None,
     is_benchmark: bool,
@@ -145,6 +183,10 @@ def _register_trial(
 ) -> BacktestResult:
     """Append one TrialRecord for a real-data run (ADR-037) and return the
     result with its trial_id; return it unchanged when register_trial is false.
+
+    The run itself (paths, sharpe, psr, config) is then saved to the run store
+    under the same trial_id (ADR-055). The ledger is written first and a failed
+    run save propagates, so a failed save never hides a trial (ADR-037).
 
     strategy_id defaults to ``f"{estimator!r} on {list(X.columns)}"``. That
     fallback cannot see changes to labels, sample weights or position_fn, so
@@ -167,7 +209,18 @@ def _register_trial(
                 ),
                 is_benchmark=is_benchmark,
             ),
-            ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH,
+            _ledger_in_use(ledger_path),
+        )
+        append_run(
+            trial_id,
+            result.paths,
+            {
+                "created_at": result.created_at.isoformat(),
+                "sharpe": result.sharpe,
+                "psr": result.psr,
+                "config": asdict(config),
+            },
+            _run_store(ledger_path),
         )
         result = replace(result, trial_id=trial_id)
     return result
@@ -237,8 +290,8 @@ def run_walk_forward(
         gates=None,
     )
     return _register_trial(
-        result, "wf", estimator, X, register_trial, strategy_id, is_benchmark,
-        ledger_path,
+        result, "wf", estimator, X, config, register_trial, strategy_id,
+        is_benchmark, ledger_path,
     )
 
 
@@ -325,8 +378,8 @@ def run_cpcv(
         gates=None,
     )
     return _register_trial(
-        result, "cpcv", estimator, X, register_trial, strategy_id, is_benchmark,
-        ledger_path,
+        result, "cpcv", estimator, X, config, register_trial, strategy_id,
+        is_benchmark, ledger_path,
     )
 
 
@@ -420,15 +473,18 @@ def evaluate_gates(
       paths index, and the gate is the median over paths j of
       psr(result path j, sr_star=sharpe(benchmark path j)) >= gate_threshold.
     * Verdict: "fail" if any gate FAILs, else "pass"; prefixed "provisional_"
-      while any gate is UNAVAILABLE."""
+      while any gate is UNAVAILABLE.
+
+    The numbers behind each gate are recorded on the GateResult (ADR-055):
+    n_trials and evaluated_at always; sr_variance, dsr_value and pbo_value from
+    2 trials up; benchmark_psr and benchmark_trial_id with a benchmark. Nothing
+    is written to the run store; save_verdict does that."""
     if result.config_hash != config.config_hash():
         raise ValueError(
             f"evaluate_gates: result.config_hash={result.config_hash!r} does not "
             f"match config.config_hash()={config.config_hash()!r}."
         )
-    records = load_ledger(
-        ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH
-    )
+    records = load_ledger(_ledger_in_use(ledger_path))
     _require_registered(records, result.trial_id, benchmark=False)
 
     paths = [result.paths[j].to_numpy() for j in result.paths.columns]
@@ -438,6 +494,7 @@ def evaluate_gates(
     n = n_trials(records)
     if n < 2:
         dsr_state = pbo_state = GateState.UNAVAILABLE
+        v = dsr_value = pbo_value = None
     else:
         v = sr_variance(records)
         dsr_value = float(np.median([deflated_sharpe(p, v, n) for p in paths]))
@@ -450,6 +507,7 @@ def evaluate_gates(
 
     if benchmark is None:
         benchmark_state = GateState.UNAVAILABLE
+        benchmark_psr = benchmark_trial_id = None
     else:
         _require_registered(records, benchmark.trial_id, benchmark=True)
         if (
@@ -467,7 +525,9 @@ def evaluate_gates(
             )
             for j in result.paths.columns
         ]
-        benchmark_state = _state(float(np.median(paired)) >= config.gate_threshold)
+        benchmark_psr = float(np.median(paired))
+        benchmark_state = _state(benchmark_psr >= config.gate_threshold)
+        benchmark_trial_id = benchmark.trial_id
 
     states = (psr_state, dsr_state, pbo_state, benchmark_state)
     verdict = "fail" if GateState.FAIL in states else "pass"
@@ -482,5 +542,72 @@ def evaluate_gates(
             verdict=verdict,
             benchmark=benchmark_state,
             psr_min_path=psr_min_path,
+            dsr_value=dsr_value,
+            pbo_value=pbo_value,
+            benchmark_psr=benchmark_psr,
+            n_trials=n,
+            sr_variance=v,
+            benchmark_trial_id=benchmark_trial_id,
+            evaluated_at=pd.Timestamp.now(tz="UTC"),
         ),
     )
+
+
+def load_run(
+    trial_id: str, ledger_path: Path | None = None
+) -> tuple[BacktestResult, BacktestConfig]:
+    """Reload a registered run from the run store beside the ledger in use
+    (ADR-055) as ``(result, config)``, ready to pass to evaluate_gates.
+
+    gates is None (not assembled, ADR-047): a loaded run carries no verdict.
+    null_percentile is None, and HDF5 does not keep the paths index freq.
+    Raises FileNotFoundError without a run store, KeyError without the run."""
+    paths, payload = load_run_entry(trial_id, _run_store(ledger_path))
+    config = BacktestConfig(**payload["config"])
+    result = BacktestResult(
+        config_hash=config.config_hash(),
+        created_at=pd.Timestamp(payload["created_at"]),
+        paths=paths,
+        sharpe=payload["sharpe"],
+        psr=payload["psr"],
+        gates=None,
+        trial_id=trial_id,
+    )
+    return result, config
+
+
+def save_verdict(result: BacktestResult, ledger_path: Path | None = None) -> None:
+    """Append result.gates to the run store as a dated snapshot, keyed by
+    trial_id and evaluated_at (ADR-055). Raises ValueError unless the gates
+    came from evaluate_gates, and KeyError if this evaluation is already saved."""
+    gates = result.gates
+    if gates is None or gates.evaluated_at is None:
+        raise ValueError(
+            "save_verdict: result has no assembled gates -- pass the result "
+            "returned by evaluate_gates."
+        )
+    payload = {f.name: getattr(gates, f.name) for f in fields(gates)}
+    for name in _STATE_FIELDS:
+        payload[name] = payload[name].value
+    payload["evaluated_at"] = gates.evaluated_at.isoformat()
+    append_verdict(
+        result.trial_id, gates.evaluated_at, payload, _run_store(ledger_path)
+    )
+
+
+def load_verdicts(trial_id: str, ledger_path: Path | None = None) -> list[GateResult]:
+    """Return every saved snapshot for trial_id, oldest first (ADR-055).
+
+    These are historical records: DSR and PBO change as the ledger grows, so
+    the current verdict comes from evaluate_gates, never from here. Raises
+    FileNotFoundError without a run store, KeyError without a snapshot."""
+    return [
+        GateResult(
+            **{
+                **payload,
+                **{name: GateState(payload[name]) for name in _STATE_FIELDS},
+                "evaluated_at": pd.Timestamp(payload["evaluated_at"]),
+            }
+        )
+        for payload in load_verdict_entries(trial_id, _run_store(ledger_path))
+    ]
