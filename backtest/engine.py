@@ -1,19 +1,22 @@
-"""Backtest engine -- shared fit/predict seam, walk-forward and CPCV (Phase 2,
-task-07 and task-08).
+"""Backtest engine -- shared fit/predict seam, walk-forward, CPCV, synthetic
+null, trial registration and gates (Phase 2, task-07 through task-09).
 
 Built additively across three tasks (DEC-2): this file holds the result types,
 the single ``_fit_predict_returns`` seam every evaluation mode routes through
-(Q14), the anchored walk-forward entry point (task-07) and the CPCV entry
-point ``run_cpcv`` (task-08). ``run_synthetic``, gate assembly and ledger
-integration arrive in task-09.
+(Q14), the anchored walk-forward entry point (task-07), the CPCV entry
+point ``run_cpcv`` (task-08), and in task-09 trial registration on both,
+the ``run_synthetic`` O-U null and ``evaluate_gates`` (PSR / DSR / PBO /
+must-beat-benchmark).
 
 Flagged AFML divergences (both deliberate, see backtest/CLAUDE.md):
   * per-fold ``sklearn.base.clone`` instead of ``cv_score``'s re-fit posture;
   * ``predict()`` only -- never ``predict_proba`` (signed-unit primary, Q4).
 """
 import itertools
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, replace
 from enum import Enum
+from pathlib import Path
 from typing import Callable
 
 import numpy as np
@@ -24,8 +27,11 @@ from research.validation.purge import _purge_embargo  # private, deliberate (Q6)
 from research.validation.cv import MyPipeline  # public (Q14)
 from research.validation.cpcv import CombinatorialPurgedKFold  # public (Q5)
 from backtest.config import BacktestConfig
-from backtest.metrics import sharpe, psr
+from backtest.ledger import TrialRecord, assemble_matrix, n_trials, sr_variance
+from backtest.metrics import deflated_sharpe, pbo, psr, sharpe
 from backtest.paths import reconstruct_paths
+from backtest.storage import append_trial, load_ledger
+from backtest.synthetic import fit_ou, simulate
 
 __all__ = [
     "GateState",
@@ -33,7 +39,14 @@ __all__ = [
     "BacktestResult",
     "run_walk_forward",
     "run_cpcv",
+    "run_synthetic",
+    "evaluate_gates",
+    "DEFAULT_LEDGER_PATH",
 ]
+
+# Repo-relative trial ledger, tracked in git (ADR-053). Read at call time,
+# never bound as a parameter default, so callers and tests can redirect it.
+DEFAULT_LEDGER_PATH = Path(__file__).resolve().parent / "results" / "ledger.h5"
 
 
 class GateState(Enum):
@@ -52,6 +65,8 @@ class GateResult:
     dsr: GateState
     pbo: GateState
     verdict: str
+    benchmark: GateState | None = None      # None = not assembled; UNAVAILABLE = computed
+    psr_min_path: float | None = None       # reported only, never gates
 
 
 @dataclass(frozen=True)
@@ -69,6 +84,8 @@ class BacktestResult:
     sharpe: float
     psr: float
     gates: GateResult | None
+    trial_id: str | None = None             # None = not registered
+    null_percentile: float | None = None    # run_synthetic only
 
 
 def _check_aligned(X: pd.DataFrame, **others) -> None:
@@ -116,6 +133,46 @@ def _default_position_fn(sides):
     return sides
 
 
+def _register_trial(
+    result: BacktestResult,
+    mode: str,
+    estimator,
+    X: pd.DataFrame,
+    register_trial: bool,
+    strategy_id: str | None,
+    is_benchmark: bool,
+    ledger_path: Path | None,
+) -> BacktestResult:
+    """Append one TrialRecord for a real-data run (ADR-037) and return the
+    result with its trial_id; return it unchanged when register_trial is false.
+
+    strategy_id defaults to ``f"{estimator!r} on {list(X.columns)}"``. That
+    fallback cannot see changes to labels, sample weights or position_fn, so
+    callers must pass an explicit strategy_id whenever those vary between
+    runs of the same estimator and features."""
+    if register_trial:
+        trial_id = uuid.uuid4().hex
+        append_trial(
+            TrialRecord(
+                trial_id=trial_id,
+                config_hash=result.config_hash,
+                created_at=result.created_at,
+                mode=mode,
+                sharpe=result.sharpe,
+                n_bets=len(result.paths),
+                returns=result.paths.mean(axis=1),
+                strategy_id=(
+                    strategy_id if strategy_id is not None
+                    else f"{estimator!r} on {list(X.columns)}"
+                ),
+                is_benchmark=is_benchmark,
+            ),
+            ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH,
+        )
+        result = replace(result, trial_id=trial_id)
+    return result
+
+
 def run_walk_forward(
     estimator,
     X: pd.DataFrame,
@@ -125,12 +182,20 @@ def run_walk_forward(
     config: "BacktestConfig",
     position_fn: Callable | None = None,
     sample_weight: pd.Series | None = None,
+    register_trial: bool = True,
+    strategy_id: str | None = None,
+    is_benchmark: bool = False,
+    ledger_path: Path | None = None,
 ) -> BacktestResult:
     """Anchored, past-only walk-forward over config.n_wf_splits test blocks.
     t1 holds each event's end time, indexed by t0 exactly like X (as cv_score
     takes it: an explicit, required Series, never derived or defaulted).
     Returns a thin BacktestResult: dense single-column paths, the single-path
-    sharpe and psr scalars, config_hash, created_at, and gates=None."""
+    sharpe and psr scalars, config_hash, created_at, and gates=None.
+
+    When register_trial is true (the default), one "wf" TrialRecord is
+    appended to ledger_path (DEFAULT_LEDGER_PATH when None) and the returned
+    result carries its trial_id; see _register_trial for strategy_id."""
     _check_aligned(
         X, y=y, event_returns=event_returns, t1=t1, sample_weight=sample_weight
     )
@@ -163,13 +228,17 @@ def run_walk_forward(
 
     dense = pd.concat(pieces)
     values = dense.to_numpy()
-    return BacktestResult(
+    result = BacktestResult(
         config_hash=config.config_hash(),
         created_at=pd.Timestamp.now(tz="UTC"),
         paths=pd.DataFrame({0: dense}),
         sharpe=sharpe(values),
         psr=psr(values, sr_star=config.psr_benchmark),
         gates=None,
+    )
+    return _register_trial(
+        result, "wf", estimator, X, register_trial, strategy_id, is_benchmark,
+        ledger_path,
     )
 
 
@@ -182,6 +251,10 @@ def run_cpcv(
     config: "BacktestConfig",
     position_fn: Callable | None = None,
     sample_weight: pd.Series | None = None,
+    register_trial: bool = True,
+    strategy_id: str | None = None,
+    is_benchmark: bool = False,
+    ledger_path: Path | None = None,
 ) -> BacktestResult:
     """Combinatorial purged cross-validation (AFML Ch.12) over
     C(config.n_groups, config.n_test_groups) splits, driven by
@@ -194,7 +267,13 @@ def run_cpcv(
     For CPCV, ``sharpe`` and ``psr`` mean "median across the phi paths"
     (np.median: the midpoint of the two middle paths when phi is even; the
     two medians are taken independently and may come from different paths).
-    For walk-forward the same fields mean "the single path"."""
+    For walk-forward the same fields mean "the single path".
+
+    When register_trial is true (the default), one "cpcv" TrialRecord is
+    appended to ledger_path (DEFAULT_LEDGER_PATH when None): recorded Sharpe =
+    the median path Sharpe, stored series = the per-event mean across the phi
+    paths (Q11). The returned result carries its trial_id; see
+    _register_trial for strategy_id."""
     _check_aligned(
         X, y=y, event_returns=event_returns, t1=t1, sample_weight=sample_weight
     )
@@ -237,11 +316,171 @@ def run_cpcv(
         psr(paths[j].to_numpy(), sr_star=config.psr_benchmark)
         for j in paths.columns
     ]
-    return BacktestResult(
+    result = BacktestResult(
         config_hash=config.config_hash(),
         created_at=pd.Timestamp.now(tz="UTC"),
         paths=paths,
         sharpe=float(np.median(path_sharpes)),
         psr=float(np.median(path_psrs)),
         gates=None,
+    )
+    return _register_trial(
+        result, "cpcv", estimator, X, register_trial, strategy_id, is_benchmark,
+        ledger_path,
+    )
+
+
+def run_synthetic(
+    estimator,
+    X: pd.DataFrame,
+    y: pd.Series,
+    event_returns: pd.Series,
+    t1: pd.Series,
+    config: "BacktestConfig",
+    position_fn: Callable | None = None,
+    sample_weight: pd.Series | None = None,
+) -> BacktestResult:
+    """O-U / AR(1) matched-moment null (ADR-034) fitted to the strategy's own
+    walk-forward returns. Context only: never gated, never registered.
+
+    Runs run_walk_forward with register_trial=False (this is also how
+    synthetic mode routes through _fit_predict_returns, ADR-033), fits fit_ou
+    to its single path, and simulates config.n_sims paths of the same length
+    on the path's t0 index (ADR-031). sharpe and psr are the medians over the
+    simulated paths (psr at config.psr_benchmark); null_percentile is the
+    fraction of simulated Sharpes strictly below the realized walk-forward
+    Sharpe. fit_ou / simulate raise on too-short, constant or non-stationary
+    series; those raises propagate."""
+    realized = run_walk_forward(
+        estimator, X, y, event_returns, t1, config, position_fn, sample_weight,
+        register_trial=False,
+    )
+    path = realized.paths[0]
+    paths = simulate(
+        fit_ou(path.to_numpy()),
+        n_obs=len(path),
+        n_sims=config.n_sims,
+        seed=config.seed,
+        burn_in=config.burn_in,
+    )
+    paths.index = path.index
+    sim_sharpes = np.array([sharpe(paths[j].to_numpy()) for j in paths.columns])
+    sim_psrs = [
+        psr(paths[j].to_numpy(), sr_star=config.psr_benchmark)
+        for j in paths.columns
+    ]
+    return BacktestResult(
+        config_hash=config.config_hash(),
+        created_at=pd.Timestamp.now(tz="UTC"),
+        paths=paths,
+        sharpe=float(np.median(sim_sharpes)),
+        psr=float(np.median(sim_psrs)),
+        gates=None,
+        null_percentile=float(np.mean(sim_sharpes < realized.sharpe)),
+    )
+
+
+def _require_registered(records: list, trial_id, benchmark: bool) -> None:
+    """Fail loud unless trial_id is a CPCV record whose is_benchmark equals
+    ``benchmark`` -- the candidate role when False, the benchmark role when
+    True (Behavior §3 and §7: one raise serves both)."""
+    if not any(
+        r.trial_id == trial_id and r.mode == "cpcv" and r.is_benchmark == benchmark
+        for r in records
+    ):
+        raise ValueError(
+            f"evaluate_gates: trial_id={trial_id!r} is not a registered CPCV "
+            f"{'benchmark' if benchmark else 'candidate'} in the ledger."
+        )
+
+
+def _state(passed: bool) -> GateState:
+    return GateState.PASS if passed else GateState.FAIL
+
+
+def evaluate_gates(
+    result: BacktestResult,
+    config: "BacktestConfig",
+    benchmark: BacktestResult | None = None,
+    ledger_path: Path | None = None,
+) -> BacktestResult:
+    """Return a copy of a registered CPCV candidate result with gates populated:
+    PSR, DSR, PBO (ADR-039) and must-beat-benchmark (ADR-050).
+
+    * PSR: result.psr (the median per-path PSR at config.psr_benchmark, which
+      is ADR-039's fixed SR*, not the EMA benchmark) >= config.gate_threshold.
+      Never UNAVAILABLE. The min-path PSR is reported in psr_min_path and
+      never gates.
+    * DSR and PBO: UNAVAILABLE while the ledger holds fewer than 2 candidate
+      trials. DSR = median per-path deflated_sharpe(path, V, N) >=
+      gate_threshold; PBO = pbo(assemble_matrix(...))[0] <= pbo_threshold.
+      Too little overlap raises from backtest.ledger.
+    * Benchmark: UNAVAILABLE when no benchmark result is given. Otherwise the
+      benchmark must be a registered CPCV benchmark on the same config and
+      paths index, and the gate is the median over paths j of
+      psr(result path j, sr_star=sharpe(benchmark path j)) >= gate_threshold.
+    * Verdict: "fail" if any gate FAILs, else "pass"; prefixed "provisional_"
+      while any gate is UNAVAILABLE."""
+    if result.config_hash != config.config_hash():
+        raise ValueError(
+            f"evaluate_gates: result.config_hash={result.config_hash!r} does not "
+            f"match config.config_hash()={config.config_hash()!r}."
+        )
+    records = load_ledger(
+        ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH
+    )
+    _require_registered(records, result.trial_id, benchmark=False)
+
+    paths = [result.paths[j].to_numpy() for j in result.paths.columns]
+    psr_state = _state(result.psr >= config.gate_threshold)
+    psr_min_path = float(min(psr(p, sr_star=config.psr_benchmark) for p in paths))
+
+    n = n_trials(records)
+    if n < 2:
+        dsr_state = pbo_state = GateState.UNAVAILABLE
+    else:
+        v = sr_variance(records)
+        dsr_value = float(np.median([deflated_sharpe(p, v, n) for p in paths]))
+        dsr_state = _state(dsr_value >= config.gate_threshold)
+        pbo_value = pbo(
+            assemble_matrix(records, min_overlap=config.pbo_partitions),
+            n_partitions=config.pbo_partitions,
+        )[0]
+        pbo_state = _state(pbo_value <= config.pbo_threshold)
+
+    if benchmark is None:
+        benchmark_state = GateState.UNAVAILABLE
+    else:
+        _require_registered(records, benchmark.trial_id, benchmark=True)
+        if (
+            benchmark.config_hash != result.config_hash
+            or not benchmark.paths.index.equals(result.paths.index)
+        ):
+            raise ValueError(
+                "evaluate_gates: the benchmark must be run on the same paths as "
+                "the candidate (same config_hash and paths index)."
+            )
+        paired = [
+            psr(
+                result.paths[j].to_numpy(),
+                sr_star=sharpe(benchmark.paths[j].to_numpy()),
+            )
+            for j in result.paths.columns
+        ]
+        benchmark_state = _state(float(np.median(paired)) >= config.gate_threshold)
+
+    states = (psr_state, dsr_state, pbo_state, benchmark_state)
+    verdict = "fail" if GateState.FAIL in states else "pass"
+    if GateState.UNAVAILABLE in states:
+        verdict = f"provisional_{verdict}"
+    return replace(
+        result,
+        gates=GateResult(
+            psr=psr_state,
+            dsr=dsr_state,
+            pbo=pbo_state,
+            verdict=verdict,
+            benchmark=benchmark_state,
+            psr_min_path=psr_min_path,
+        ),
     )
