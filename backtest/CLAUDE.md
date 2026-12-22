@@ -17,13 +17,13 @@ crosses the `SignalPacket` Decimal seam.
 ## Module layout (8 modules, built in this order)
 | Module | Responsibility |
 |---|---|
-| `config.py` | `BacktestConfig` — frozen recipe dataclass; `config_hash()` is the ledger/result dedup key. Mirrors `LabelConfig`. |
+| `config.py` | `BacktestConfig` — frozen recipe dataclass; `config_hash()` is half of the trial dedup key, with `strategy_id` (ADR-054). Mirrors `LabelConfig`. |
 | `metrics.py` | Pure statistics on return arrays / a (T×N) trial matrix: `sharpe`, `sharpe_lo`, `psr`, `expected_max_sharpe`, `deflated_sharpe`, `pbo`, `hhi_*`, `drawdown_tuw`. (scipy.stats) |
 | `paths.py` | Pure combinatorial φ-path reconstruction for CPCV — `reconstruct_paths(...)` → dense `paths` matrix. |
 | `synthetic.py` | O-U / AR(1)-on-returns null: `fit_ou` (OLS) + `simulate` (seeded `default_rng`, mean-init, fixed burn-in). |
 | `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, (T×N) matrix assembly). Dedup by `(strategy_id, config_hash)`; benchmark records excluded. |
-| `storage.py` | HDF5 append/load for the trial ledger (`backtest/results/ledger.h5`, tracked in git) and result verdicts (`backtest/results/backtest.h5`, ignored). |
-| `engine.py` | Composes all of the above. `run_walk_forward` / `run_cpcv` / `run_synthetic` → `BacktestResult`. Single shared `_fit_predict_returns` seam. |
+| `storage.py` | HDF5 append/load for the trial ledger (`backtest/results/ledger.h5`, tracked in git) and, in `backtest/results/backtest.h5` (ignored), saved runs and verdict snapshots keyed by `trial_id` (ADR-055). |
+| `engine.py` | Composes all of the above. `run_walk_forward` / `run_cpcv` / `run_synthetic` → `BacktestResult`; `evaluate_gates`; `load_run`, `save_verdict`, `load_verdicts`. Single shared `_fit_predict_returns` seam. |
 | `__init__.py` | Public API surface. |
 
 ## The return-path contract (keystone)
@@ -54,6 +54,11 @@ crosses the `SignalPacket` Decimal seam.
   CPCV preferred over walk-forward. Benchmark runs are tagged and excluded (ADR-050).
   Tracked in git (ADR-053). Supplies DSR `N`/`V` and the
   PBO (T×N) matrix. Synthetic runs do **not** log. "You can't hide trials."
+- **Run store (ADR-055):** every registered run, benchmarks included, is saved automatically
+  by `trial_id` in `backtest.h5`, next to the ledger in use: paths, Sharpe, PSR and config.
+  A loaded run has `gates=None`. DSR and PBO change as the ledger grows, so the current
+  verdict always comes from `evaluate_gates`. `save_verdict` keeps dated snapshots, which are
+  history, not the current answer. Both kinds of entry are append-only.
 - **Gate:** hard gates PSR / DSR / PBO / must-beat-benchmark (ADR-050), each
   **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR and PBO: <2 trials; benchmark:
   none supplied). Verdict = AND over available hard gates;
@@ -73,7 +78,7 @@ crosses the `SignalPacket` Decimal seam.
   `paths: pd.DataFrame` is the one cross-module currency.
 - **No prices / no Decimal** in this package — `event_returns` is an input.
 - **Docker (3.11 / pandas 2.2) authoritative.** 100% module coverage, zero pragmas.
-- Result verdicts (`results/backtest.h5`) are never committed. The trial ledger
+- Saved runs and verdict snapshots (`results/backtest.h5`) are never committed. The trial ledger
   (`results/ledger.h5`) is (ADR-053).
 
 ## Testing requirements
