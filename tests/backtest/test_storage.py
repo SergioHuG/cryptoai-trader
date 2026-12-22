@@ -7,8 +7,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import backtest.storage as storage
 from backtest.ledger import TrialRecord, n_trials, sr_variance
-from backtest.storage import append_trial, load_ledger, load_result, save_result
+from backtest.storage import append_trial, load_ledger
 
 
 def _record(trial_id, config_hash, created_at="2026-01-01", sharpe=0.5, mode="cpcv"):
@@ -67,11 +68,11 @@ class TestAppendAndLoadLedger:
             load_ledger(store_path)
 
     def test_load_existing_store_with_no_trials_raises_key_error(self, tmp_path):
-        """A store can exist (e.g. from save_result) with zero ledger
+        """A store can exist (e.g. from append_run) with zero ledger
         entries -- that must still fail loud, not silently return []."""
         store_path = tmp_path / "backtest.h5"
         paths = pd.DataFrame({0: [1.0, 2.0], 1: [3.0, 4.0]})
-        save_result(paths, "hash_x", "2026-01-01", {}, store_path)
+        storage.append_run("t1", paths, {}, store_path)
         with pytest.raises(KeyError):
             load_ledger(store_path)
 
@@ -92,75 +93,18 @@ class TestAppendAndLoadLedger:
         assert sr_variance(loaded) == pytest.approx(np.var([1.0, 2.0], ddof=1))
 
 
-class TestSaveAndLoadResult:
-    def test_round_trip_exact_values(self, tmp_path):
-        store_path = tmp_path / "backtest.h5"
-        paths = pd.DataFrame({0: [0.01, 0.02], 1: [0.03, 0.04], 2: [0.05, 0.06]})
-        metadata = {"psr_gate": "pass", "dsr_gate": "provisional", "hhi_positive": 0.3}
-        save_result(paths, "cfg_hash_123", "2026-03-15", metadata, store_path)
-
-        loaded_paths, info = load_result("cfg_hash_123", store_path)
-        pd.testing.assert_frame_equal(loaded_paths, paths)
-        assert info["config_hash"] == "cfg_hash_123"
-        assert info["created_at"] == pd.Timestamp("2026-03-15")
-        assert info["psr_gate"] == "pass"
-        assert info["dsr_gate"] == "provisional"
-        assert info["hhi_positive"] == pytest.approx(0.3)
-
-    def test_integer_columns_survive_round_trip(self, tmp_path):
-        """Guards the pytables table-format + integer-column-label
-        incompatibility discovered during this task: paths.py's
-        reconstruct_paths output (int path_id columns) must round-trip
-        with exact column labels and dtypes intact."""
-        store_path = tmp_path / "backtest.h5"
-        paths = pd.DataFrame({0: [1.0, 2.0, 3.0], 1: [4.0, 5.0, 6.0]})
-        save_result(paths, "hash_int_cols", "2026-01-01", {}, store_path)
-        loaded_paths, _ = load_result("hash_int_cols", store_path)
-        assert list(loaded_paths.columns) == [0, 1]
-        assert all(isinstance(c, int) for c in loaded_paths.columns)
-
-    def test_overwrite_true_replaces_existing(self, tmp_path):
-        store_path = tmp_path / "backtest.h5"
-        paths_v1 = pd.DataFrame({0: [1.0, 2.0]})
-        paths_v2 = pd.DataFrame({0: [9.0, 9.0]})
-        save_result(paths_v1, "hash_a", "2026-01-01", {"v": 1}, store_path)
-        save_result(paths_v2, "hash_a", "2026-06-01", {"v": 2}, store_path)
-
-        loaded_paths, info = load_result("hash_a", store_path)
-        pd.testing.assert_frame_equal(loaded_paths, paths_v2)
-        assert info["v"] == 2
-
-    def test_overwrite_false_raises_if_exists(self, tmp_path):
-        store_path = tmp_path / "backtest.h5"
-        paths = pd.DataFrame({0: [1.0, 2.0]})
-        save_result(paths, "hash_a", "2026-01-01", {}, store_path)
-        with pytest.raises(KeyError):
-            save_result(paths, "hash_a", "2026-01-01", {}, store_path, overwrite=False)
-
-    def test_load_nonexistent_store_raises_file_not_found(self, tmp_path):
-        store_path = tmp_path / "does_not_exist.h5"
-        with pytest.raises(FileNotFoundError):
-            load_result("any_hash", store_path)
-
-    def test_load_missing_config_hash_raises_key_error(self, tmp_path):
-        store_path = tmp_path / "backtest.h5"
-        paths = pd.DataFrame({0: [1.0, 2.0]})
-        save_result(paths, "hash_a", "2026-01-01", {}, store_path)
-        with pytest.raises(KeyError):
-            load_result("hash_b_never_stored", store_path)
-
-
-class TestLedgerAndResultsCoexistence:
-    def test_ledger_and_results_coexist_in_same_store(self, tmp_path):
+class TestLedgerAndRunsCoexistence:
+    def test_ledger_and_runs_coexist_in_same_store(self, tmp_path):
         """Both namespaces must be independently readable from the same
         physical .h5 file."""
         store_path = tmp_path / "backtest.h5"
         rec = _record("t1", "hash_a")
         append_trial(rec, store_path)
         paths = pd.DataFrame({0: [1.0, 2.0]})
-        save_result(paths, "hash_a", "2026-01-01", {"gate": "pass"}, store_path)
+        storage.append_run("t1", paths, {"psr": 0.5}, store_path)
 
         loaded_ledger = load_ledger(store_path)
-        loaded_paths, info = load_result("hash_a", store_path)
+        loaded_paths, payload = storage.load_run_entry("t1", store_path)
         assert len(loaded_ledger) == 1
-        assert info["gate"] == "pass"
+        pd.testing.assert_frame_equal(loaded_paths, paths)
+        assert payload == {"psr": 0.5}
