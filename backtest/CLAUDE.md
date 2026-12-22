@@ -21,8 +21,8 @@ crosses the `SignalPacket` Decimal seam.
 | `metrics.py` | Pure statistics on return arrays / a (T×N) trial matrix: `sharpe`, `sharpe_lo`, `psr`, `expected_max_sharpe`, `deflated_sharpe`, `pbo`, `hhi_*`, `drawdown_tuw`. (scipy.stats) |
 | `paths.py` | Pure combinatorial φ-path reconstruction for CPCV — `reconstruct_paths(...)` → dense `paths` matrix. |
 | `synthetic.py` | O-U / AR(1)-on-returns null: `fit_ou` (OLS) + `simulate` (seeded `default_rng`, mean-init, fixed burn-in). |
-| `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, (T×N) matrix assembly). Dedup by `config_hash`. |
-| `storage.py` | HDF5 append/load for the trial ledger and result verdicts (`backtest/results/backtest.h5`). |
+| `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, (T×N) matrix assembly). Dedup by `(strategy_id, config_hash)`; benchmark records excluded. |
+| `storage.py` | HDF5 append/load for the trial ledger (`backtest/results/ledger.h5`, tracked in git) and result verdicts (`backtest/results/backtest.h5`, ignored). |
 | `engine.py` | Composes all of the above. `run_walk_forward` / `run_cpcv` / `run_synthetic` → `BacktestResult`. Single shared `_fit_predict_returns` seam. |
 | `__init__.py` | Public API surface. |
 
@@ -50,11 +50,14 @@ crosses the `SignalPacket` Decimal seam.
 
 ## Trial ledger & gate
 - **Ledger:** append-only, cross-session HDF5; a *trial* = one real-data backtest
-  of a distinct config, deduped by `config_hash`. Supplies DSR `N`/`V` and the
+  of a distinct strategy and config, deduped by `(strategy_id, config_hash)`, with
+  CPCV preferred over walk-forward. Benchmark runs are tagged and excluded (ADR-050).
+  Tracked in git (ADR-053). Supplies DSR `N`/`V` and the
   PBO (T×N) matrix. Synthetic runs do **not** log. "You can't hide trials."
-- **Gate:** hard gates PSR / DSR / PBO, each **tri-state** PASS / FAIL /
-  **UNAVAILABLE(<2 trials)**. Verdict = AND over available hard gates;
-  **provisional** while any UNAVAILABLE, **final** at ≥2 trials (self-heals).
+- **Gate:** hard gates PSR / DSR / PBO / must-beat-benchmark (ADR-050), each
+  **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR and PBO: <2 trials; benchmark:
+  none supplied). Verdict = AND over available hard gates;
+  **provisional** while any UNAVAILABLE, **final** once all four are available.
   Advisory (non-blocking): Sharpe-Lo, HHI×3, max-DD, max-TuW, synthetic
   percentile. CPCV gate = **median-path PSR ≥ 0.95**.
 
@@ -70,7 +73,8 @@ crosses the `SignalPacket` Decimal seam.
   `paths: pd.DataFrame` is the one cross-module currency.
 - **No prices / no Decimal** in this package — `event_returns` is an input.
 - **Docker (3.11 / pandas 2.2) authoritative.** 100% module coverage, zero pragmas.
-- Results (`results/*.h5`) are never committed — only engine + metrics code.
+- Result verdicts (`results/backtest.h5`) are never committed. The trial ledger
+  (`results/ledger.h5`) is (ADR-053).
 
 ## Testing requirements
 - Red-first TDD; verified numeric oracles baked in — PSR ≈ Φ(SR·√(n−1));
