@@ -11,7 +11,9 @@ testable:
     CombinatorialPurgedKFold consume: extends each test block forward by
     the embargo, then purges train around the embargoed span. One source
     of truth for purge+embargo semantics; the splitters are thin
-    positional adapters over it (Q4/Q6).
+    positional adapters over it (Q4/Q6). Every caller passes its own event
+    index as ``bars``, so embargo is counted in events, not price bars, and
+    a ``t1`` that falls between events is valid (ADR-056).
 """
 from __future__ import annotations
 
@@ -138,6 +140,24 @@ def get_train_times(t1: pd.Series, test_times: pd.Series) -> pd.Series:
     return trn
 
 
+def _check_event_times(t1: pd.Series) -> None:
+    """Raise ValueError unless t0 is unique and increasing, and every t1 is present and not before its t0."""
+    if not (t1.index.is_unique and t1.index.is_monotonic_increasing):
+        raise ValueError(
+            "t1.index (the event start times, t0) must be unique and strictly "
+            "increasing."
+        )
+    if t1.isna().any():
+        raise ValueError(
+            f"{int(t1.isna().sum())} event(s) have a missing t1 (NaT) -- purging "
+            f"needs every event's end time."
+        )
+    if (t1 < t1.index).any():
+        raise ValueError(
+            f"{int((t1 < t1.index).sum())} event(s) have a t1 earlier than its t0."
+        )
+
+
 def _purge_embargo(
     t1: pd.Series,
     test_times: pd.Series,
@@ -150,9 +170,16 @@ def _purge_embargo(
     Composes :func:`get_embargo_times` and :func:`get_train_times` rather
     than inlining AFML 7.3's positional arithmetic (Q4): extends each test
     block's right edge forward by the embargo, looked up against the
-    *full* bar grid (embargo_pct is a fraction of the total sample count,
-    not of any one block), then purges train around the now-embargoed
-    block spans.
+    *full* event index (embargo_pct is a fraction of the total sample
+    count, not of any one block), then purges train around the
+    now-embargoed block spans.
+
+    A ``t1`` that falls between events is valid input (ADR-056): the labels
+    pipeline returns bar times, which are often not event starts. The
+    block's end is therefore looked up as the last event at or before its
+    max t1. No event starts between that event and the true end, so the
+    same train observations are purged, and the embargo covers the next
+    ``int(len(bars) * embargo_pct)`` events after it.
 
     ``test_times`` is one row PER CONTIGUOUS TEST BLOCK, not per
     individual test event: index = block start, value = the block's
@@ -178,9 +205,10 @@ def _purge_embargo(
         One row per contiguous test block: index = block start timestamp,
         value = block's max t1 timestamp.
     bars:
-        The full sample grid (UTC ``DatetimeIndex``) -- needed to compute
-        the embargo step as a fraction of the *total* sample count, and
-        for :func:`get_embargo_times`'s tail-clamp behavior.
+        The caller's full event index (UTC ``DatetimeIndex``), so embargo is
+        counted in events, not price bars -- needed to compute the embargo
+        step as a fraction of the *total* sample count, and for
+        :func:`get_embargo_times`'s tail-clamp behavior.
     embargo_pct:
         Fraction of ``len(bars)`` to embargo forward of each block.
 
@@ -189,8 +217,18 @@ def _purge_embargo(
     pd.Index
         Surviving train ``t0`` timestamps -- the purged-and-embargoed
         train index.
+
+    Raises
+    ------
+    ValueError
+        If ``t1.index`` is not unique and strictly increasing, if any ``t1``
+        is missing (``NaT``), or if any ``t1`` is earlier than its own
+        ``t0``. ``t1 == t0`` is valid.
     """
-    embargo_map = get_embargo_times(bars, embargo_pct)
-    embargoed_test_times = test_times.map(embargo_map)
+    _check_event_times(t1)
+    embargo_ends = get_embargo_times(bars, embargo_pct)
+    embargoed_test_times = test_times.map(
+        lambda end: embargo_ends.iloc[bars.searchsorted(end, side="right") - 1]
+    )
     survivors = get_train_times(t1, embargoed_test_times)
     return survivors.index
