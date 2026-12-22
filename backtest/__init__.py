@@ -7,6 +7,8 @@ ledger. Exported names by group:
   * Runs: ``run_walk_forward``, ``run_cpcv``, ``run_synthetic``, all returning
     ``BacktestResult``.
   * Gates: ``evaluate_gates``, ``GateResult``, ``GateState``.
+  * Run store: ``load_run``, ``save_verdict``, ``load_verdicts``. A loaded run
+    has no gates; ``evaluate_gates`` gives the current verdict.
   * Trial ledger: ``TrialRecord``, ``append_trial``, ``load_ledger``.
 
 Statistics (Sharpe, PSR, DSR, PBO) are imported from ``backtest.metrics`` and
@@ -28,9 +30,12 @@ from backtest.engine import (
     GateResult,
     GateState,
     evaluate_gates,
+    load_run,
+    load_verdicts,
     run_cpcv,
     run_synthetic,
     run_walk_forward,
+    save_verdict,
 )
 from backtest.ledger import TrialRecord
 from backtest.storage import append_trial, load_ledger
@@ -42,6 +47,9 @@ __all__ = [
     "run_cpcv",
     "run_synthetic",
     "evaluate_gates",
+    "load_run",
+    "save_verdict",
+    "load_verdicts",
     "GateResult",
     "GateState",
     "TrialRecord",
