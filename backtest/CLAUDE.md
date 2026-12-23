@@ -17,11 +17,11 @@ crosses the `SignalPacket` Decimal seam.
 ## Module layout (8 modules, built in this order)
 | Module | Responsibility |
 |---|---|
-| `config.py` | `BacktestConfig` — frozen recipe dataclass; `config_hash()` is half of the trial dedup key, with `strategy_id` (ADR-054). Mirrors `LabelConfig`. |
+| `config.py` | `BacktestConfig` — frozen recipe dataclass; `config_hash()` is part of the trial dedup key, with `asset` and `strategy_id` (ADR-054, ADR-058). Mirrors `LabelConfig`. |
 | `metrics.py` | Pure statistics on return arrays / a (T×N) trial matrix: `sharpe`, `sharpe_lo`, `overlap_inflation`, `psr`, `expected_max_sharpe`, `deflated_sharpe`, `pbo`, `hhi_*`, `drawdown_tuw`. (scipy.stats) |
 | `paths.py` | Pure combinatorial φ-path reconstruction for CPCV — `reconstruct_paths(...)` → dense `paths` matrix. |
 | `synthetic.py` | O-U / AR(1)-on-returns null: `fit_ou` (OLS) + `simulate` (seeded `default_rng`, mean-init, fixed burn-in). |
-| `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, (T×N) matrix assembly). Dedup by `(strategy_id, config_hash)`; benchmark records excluded. |
+| `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, daily (T×N) matrix assembly for one asset). Dedup by `(asset, strategy_id, config_hash)`; benchmark records excluded. |
 | `storage.py` | HDF5 append/load for the trial ledger (`backtest/results/ledger.h5`, tracked in git) and, in `backtest/results/backtest.h5` (ignored), saved runs and verdict snapshots keyed by `trial_id` (ADR-055). |
 | `engine.py` | Composes all of the above. `run_walk_forward` / `run_cpcv` / `run_synthetic` → `BacktestResult`; `evaluate_gates`; `load_run`, `save_verdict`, `load_verdicts`. Single shared `_fit_predict_returns` seam. |
 | `__init__.py` | Public API surface. |
@@ -50,17 +50,20 @@ crosses the `SignalPacket` Decimal seam.
 
 ## Trial ledger & gate
 - **Ledger:** append-only, cross-session HDF5; a *trial* = one real-data backtest
-  of a distinct strategy and config, deduped by `(strategy_id, config_hash)`, with
+  of a distinct asset, strategy and config, deduped by `(asset, strategy_id, config_hash)`, with
   CPCV preferred over walk-forward. Benchmark runs are tagged and excluded (ADR-050).
   Tracked in git (ADR-053). Supplies DSR `N`/`V` and the
   PBO (T×N) matrix. Synthetic runs do **not** log. "You can't hide trials."
+- **Assets (ADR-058):** pass `asset="BTC/USD"` (the data layer's symbol) to every run. `N` and `V` count all
+  assets; PBO compares trials on one asset only, using returns summed by UTC day over their common dates.
+  A blank asset is a separate unnamed group.
 - **Run store (ADR-055):** every registered run, benchmarks included, is saved automatically
   by `trial_id` in `backtest.h5`, next to the ledger in use: paths, Sharpe, PSR and config.
   A loaded run has `gates=None`. DSR and PBO change as the ledger grows, so the current
   verdict always comes from `evaluate_gates`. `save_verdict` keeps dated snapshots, which are
   history, not the current answer. Both kinds of entry are append-only.
 - **Gate:** hard gates PSR / DSR / PBO / must-beat-benchmark (ADR-050), each
-  **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR and PBO: <2 trials; benchmark:
+  **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR: <2 trials in the ledger; PBO: <2 on the same asset; benchmark:
   none supplied). Verdict = AND over available hard gates;
   **provisional** while any UNAVAILABLE, **final** once all four are available.
   Advisory (non-blocking): Sharpe-Lo, HHI×3, max-DD, max-TuW, synthetic
@@ -70,7 +73,7 @@ crosses the `SignalPacket` Decimal seam.
   gate. It is 1 when no labels overlap. Runs carry it as `BacktestResult.inflation`; synthetic runs have none.
 
 ## Critical rules
-- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-057). Do not re-litigate;
+- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-058). Do not re-litigate;
   any deviation is a new ADR.
 - **AFML-faithful, deviations flagged:** `predict()`-only (vs `cv_score`'s
   proba), per-fold `clone` (vs re-fit) — the latter unblocks parked CPCV
