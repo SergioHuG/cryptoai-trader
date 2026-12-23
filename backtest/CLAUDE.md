@@ -57,13 +57,16 @@ crosses the `SignalPacket` Decimal seam.
 - **Assets (ADR-058):** pass `asset="BTC/USD"` (the data layer's symbol) to every run. `N` and `V` count all
   assets; PBO compares trials on one asset only, using returns summed by UTC day over their common dates.
   A blank asset is a separate unnamed group.
+- **PBO coverage (ADR-059):** PBO includes a trial only if its dates cover at least 75% of the candidate's days.
+  The rest still count in `N` and `V`; `GateResult.pbo_trials` shows how many were compared. Re-run an old trial
+  on the full history to bring it back.
 - **Run store (ADR-055):** every registered run, benchmarks included, is saved automatically
   by `trial_id` in `backtest.h5`, next to the ledger in use: paths, Sharpe, PSR and config.
   A loaded run has `gates=None`. DSR and PBO change as the ledger grows, so the current
   verdict always comes from `evaluate_gates`. `save_verdict` keeps dated snapshots, which are
   history, not the current answer. Both kinds of entry are append-only.
 - **Gate:** hard gates PSR / DSR / PBO / must-beat-benchmark (ADR-050), each
-  **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR: <2 trials in the ledger; PBO: <2 on the same asset; benchmark:
+  **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR: <2 trials in the ledger; PBO: <2 comparable trials on the same asset; benchmark:
   none supplied). Verdict = AND over available hard gates;
   **provisional** while any UNAVAILABLE, **final** once all four are available.
   Advisory (non-blocking): Sharpe-Lo, HHI×3, max-DD, max-TuW, synthetic
@@ -73,7 +76,7 @@ crosses the `SignalPacket` Decimal seam.
   gate. It is 1 when no labels overlap. Runs carry it as `BacktestResult.inflation`; synthetic runs have none.
 
 ## Critical rules
-- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-058). Do not re-litigate;
+- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-059). Do not re-litigate;
   any deviation is a new ADR.
 - **AFML-faithful, deviations flagged:** `predict()`-only (vs `cv_score`'s
   proba), per-fold `clone` (vs re-fit) — the latter unblocks parked CPCV
