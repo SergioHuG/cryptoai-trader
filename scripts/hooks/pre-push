@@ -7,8 +7,12 @@
 # leave the machine, and to produce RUN-REPORT.md (commit 3) so the
 # phone-tier reviewer has git facts to read instead of re-deriving them.
 #
+# Also scans every commit not yet on origin for secrets (gitleaks). The repo is
+# public, so a secret must be stopped before it is pushed.
+#
 # Install (one-time, per clone):
 #   git config core.hooksPath scripts/hooks
+#   gitleaks on PATH (command in PROTOCOL.md §6)
 #
 # git invokes this hook with one line per ref being pushed, on stdin:
 #   <local ref> <local sha1> <remote ref> <remote sha1>
@@ -23,12 +27,30 @@ ZERO_SHA="0000000000000000000000000000000000000000"
 # branch is main since S2 closed (PROTOCOL.md §9).
 INTEGRATION_BRANCH="main"
 
+if ! command -v gitleaks >/dev/null; then
+    echo "[pre-push] gitleaks is not installed, so secrets cannot be checked. Push refused." >&2
+    echo "[pre-push] Install it with the command in docs/agent/PROTOCOL.md §6." >&2
+    exit 1
+fi
+
 status=0
 
 while read -r local_ref local_sha remote_ref remote_sha; do
     # Branch deletion — nothing to verify.
     if [[ "$local_sha" == "$ZERO_SHA" ]]; then
         continue
+    fi
+
+    # Every commit in the push, not only the last: a secret added and then
+    # removed is still published with the history. A merge is read as its diff
+    # against its first parent, so conflict resolutions are scanned too.
+    if ! gitleaks git "$REPO_ROOT" --no-banner --redact --verbose --ignore-gitleaks-allow \
+        --log-opts="--diff-merges=first-parent $local_sha --not --remotes=origin" >&2
+    then
+        echo "[pre-push] Secret scan failed for $local_ref. Nothing was pushed." >&2
+        echo "[pre-push] This is a STOP (PROTOCOL.md §6): do not use --no-verify." >&2
+        status=1
+        break
     fi
 
     branch_name="${local_ref#refs/heads/}"

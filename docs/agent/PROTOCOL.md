@@ -71,9 +71,12 @@ both pushed to the task branch. An open blocker **freezes the branch** — no fu
 
 ## 6. Mechanical Enforcement (DEC-6)
 
-Two layers, deliberately minimal — everything not listed here is instruction-only (i.e., relies on the agent following this document, not on a machine check):
+Three layers, deliberately minimal — everything not listed here is instruction-only (i.e., relies on the agent following this document, not on a machine check):
 - **Branch protection on the integration branch** — no direct pushes, no agent merge/rebase (see §9). The integration branch is `main` (see the integration-branch note in §9).
-- **Two pre-commit hooks** rejecting (a) coverage-gaming (`pragma`/`skip`/`xfail`) and (b) dependency drift (`pyproject.toml` / `poetry.lock` mismatches).
+- **Two pre-commit hooks** rejecting (a) coverage-gaming (`pragma`/`skip`/`xfail`) and (b) dependency drift (`pyproject.toml` / `poetry.lock` mismatches). Today both checks run in the pre-push hook (§7).
+- **Secret scan (gitleaks)**, added 2026-12-23. The pre-push hook scans every commit not yet on origin, and the Phase Gate scans the PR branch's full history. The repo is public, so the hook matters most: CI only finds a secret after it is published.
+
+**A secret-scan finding is a STOP.** Nothing is pushed, not even a `*.BLOCKED.md`; the agent ends the run and reports the finding. It never uses `--no-verify` and never edits `.gitleaksignore` or `.gitleaks.toml`. If the finding is a false alarm, Sergio adds its fingerprint to `.gitleaksignore`. If the secret was already pushed, revoke it first: deleting the commit does not unpublish it.
 
 **Install note — per clone, not automatic.** `core.hooksPath` is local git config; it does not travel with the repo via any committed file, so it must be set explicitly in **every** clone that should run the pre-push gate (§7) — including the builder agent's separate clone under `~/agents/cryptoai/cryptoai-trader/` (DEC-12) once it exists, not just Brooke's primary dev clone:
 
@@ -81,6 +84,17 @@ Two layers, deliberately minimal — everything not listed here is instruction-o
 chmod +x scripts/hooks/pre-push
 git config core.hooksPath scripts/hooks
 ```
+
+The hook also needs gitleaks on the `PATH`, and refuses to push without it. One-time install per machine (Linux x86-64):
+
+```bash
+curl -sSfLO https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks_8.30.1_linux_x64.tar.gz" | sha256sum --check \
+  && tar -xzf gitleaks_8.30.1_linux_x64.tar.gz gitleaks \
+  && sudo install -m 755 gitleaks /usr/local/bin/gitleaks
+```
+
+`pre-commit install` does not work alongside `core.hooksPath`, so nothing in `.pre-commit-config.yaml` runs automatically.
 
 Verify with `git config core.hooksPath` (expect `scripts/hooks`) and `ls -la scripts/hooks/pre-push` (expect `-rwxr-xr-x`). A clone missing this step silently skips the gate entirely — it fails open, not closed.
 
@@ -90,7 +104,7 @@ Verify with `git config core.hooksPath` (expect `scripts/hooks`) and `ls -la scr
 
 Added 2026-07-26 as a bounded, additive supplement (DEC-15 — see §10). Two tiers:
 
-- **Local pre-push hook** (`scripts/hooks/pre-push`, installed via `core.hooksPath`). Self-verifies commit shape, test-manifest match, and the Decision-6 checks. Emits the sha-pinned `RUN-REPORT.md` as commit 3. **Deter-not-prevent** — the agent could bypass with `--no-verify`; the hook is a tripwire, not a wall.
+- **Local pre-push hook** (`scripts/hooks/pre-push`, installed via `core.hooksPath`). Scans for secrets (§6), then self-verifies commit shape, test-manifest match, and the Decision-6 checks. Emits the sha-pinned `RUN-REPORT.md` as commit 3. **Deter-not-prevent** — the agent could bypass with `--no-verify`; the hook is a tripwire, not a wall.
 - **Phone / per-task review** reads the `RUN-REPORT.md`'s git facts and judges only whether red was red for the right reason. It does not re-derive coverage or counts.
 - **Desktop / per-phase review — the actual wall.** A committed, agent-immutable required GitHub Actions check at PR-to-integration-branch (agent-immutable because the fine-grained PAT is missing the `workflow` scope — the agent literally cannot edit the workflow file) owns the hard numbers (coverage %, test count) via a full Docker re-run. This is the one un-forgeable checkpoint in the whole pipeline.
 
@@ -171,3 +185,4 @@ Rationale: push-then-pilot unblocks Branch 2 immediately regardless of pilot out
 | 2026-07-27 | DEC-19 resolved (Option 1 — explicit `CLAUDE.md` read instruction). DEC-20 resolved (`/goal` is real but session-bounded; no automation reopened). DEC-18 resolved (push-then-pilot-Task-7). This file authored. Spec-format template built (`docs/agent/specs/_TEMPLATE.md`, strict manifest match). Pre-push hook built and smoke-tested (`scripts/hooks/pre-push` + `scripts/protocol_lib.py` + `scripts/hooks/lib/verify_manifest.py`). `scripts/test.sh` updated with `--cov`/`--junit-xml` output; duplicate pytest run and duplicate pip package removed. Phase-gate CI built and smoke-tested (`.github/workflows/phase-gate.yml` + `.github/scripts/phase_gate_check.py`), `main` branch protection configured live. **Mid-session correction:** discovered `main` lags `feature/phase2-backtest` intentionally (Branch 2 unmerged); retargeted `phase-gate.yml`'s trigger + base-checkout to `feature/phase2-backtest`, generalized `phase_gate_check.py`'s `--main-dir` to `--base-dir`, added the integration-branch note and its two deferred actions to §9. Branch protection on `feature/phase2-backtest` itself deliberately deferred until the Task-7 pilot begins. |
 | 2026-07-30 | **First real-world validation of the phase-gate CI**, via a dedicated infra PR (`feature/agent-protocol-infra` → `feature/phase2-backtest`, GitHub PR #7) carrying this session's build (PROTOCOL.md, spec template, pre-push hook, `protocol_lib.py`, updated `test.sh`, phase-gate workflow + checker). Surfaced and fixed three real issues sandbox testing couldn't catch: (1) a download/placement mixup silently swapped `phase-gate.yml`'s content with `phase_gate_check.py`'s, causing a GitHub schema-parse failure (`Invalid workflow file`, line 2 col 1) — fixed by re-placing the correct file and verifying content before every commit going forward; (2) the signed-off `scripts/test.sh` diff similarly failed to land on the first push (old unmodified script committed instead), causing a missing `coverage.json` — fixed the same way; (3) a genuine structural gap: this very PR is what introduces `--cov`/`--junit-xml` to `test.sh`, so `feature/phase2-backtest` (the base/ratchet-comparison branch) couldn't produce `coverage.json`/`report.xml` on its first phase-gate run, since it didn't have the instrumented script yet. Added a `--allow-base-missing` flag to `phase_gate_check.py` (required=False path, PR side still always required) to skip the ratchet gracefully in this one-time case; smoke-tested against 4 new synthetic scenarios (happy path unaffected, missing-base fails without the flag, passes gracefully with it, PR-side-missing always hard-fails regardless of the flag) before shipping. PR #7 went green (770 tests passed, 97.39% coverage) and merged into `feature/phase2-backtest`. Post-merge fast-follow (this commit): removed `--allow-base-missing` now that the base branch has the instrumented `test.sh`, per the deferred action recorded above. **Net result: the phase-gate CI is now validated end-to-end against the real repo, not just synthetic fixtures.** The pre-push hook (§7) remains validated only against synthetic scratch repos — a real-repo validation (task-00 smoke test) is the planned next step. |
 | 2026-12-23 | **Integration branch moved back to `main`** at S2 close: `phase-gate.yml`, the pre-push hook, the spec template and §6, §7, §9 and §11 updated. |
+| 2026-12-23 | **Secret scan added** (gitleaks 8.30.1) to the pre-push hook and the Phase Gate, §6. Replaces the detect-secrets entry in `.pre-commit-config.yaml`, which never ran: `core.hooksPath` stops pre-commit from installing, and its baseline file did not exist. |

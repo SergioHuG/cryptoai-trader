@@ -1,11 +1,7 @@
+# These hooks do not run automatically: pre-commit cannot install while
+# core.hooksPath is set (PROTOCOL.md §6). Run them with `pre-commit run`.
+# Secret detection is gitleaks, in scripts/hooks/pre-push and the Phase Gate.
 repos:
-  # Secret detection — blocks accidental credential commits
-  - repo: https://github.com/Yelp/detect-secrets
-    rev: v1.4.0
-    hooks:
-      - id: detect-secrets
-        args: ['--baseline', '.secrets.baseline']
-
   # General file hygiene
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
