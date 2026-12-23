@@ -6,11 +6,10 @@ The human (final approver) reviews every trade signal before execution.
 Claude Code is a development partner — not an autonomous decision maker.
 
 ## Current Phase
-**Phase 2 — Backtest build.**
-The AFML statistical strategy-evaluation layer (`backtest/`) is under active construction.
-("Phase 2" here = "Branch 2" in PROTOCOL.md = git branch `feature/phase2-backtest` — one stream, three names.)
-Module design and contracts live in `backtest/CLAUDE.md`; the governing build protocol is
-`docs/agent/PROTOCOL.md`. Live task and branch status lives in Notion, not in this file.
+**S2 (backtest engine and overfitting gates) closed 2026-12-23. Next: S3, the ML signal.**
+The AFML statistical strategy-evaluation layer is built; its design and contracts live in
+`backtest/CLAUDE.md`. The governing build protocol is `docs/agent/PROTOCOL.md`. The integration
+branch is `main`. Live task and branch status lives in Notion, not in this file.
 Ladder ahead: Backtest → Paper → Live.
 
 ---

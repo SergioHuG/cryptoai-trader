@@ -18,14 +18,10 @@ REPO_ROOT="$(git rev-parse --show-toplevel)"
 HELPER="$REPO_ROOT/scripts/hooks/lib/verify_manifest.py"
 ZERO_SHA="0000000000000000000000000000000000000000"
 
-# INTEGRATION BRANCH NOTE (2026-07-30): main lags feature/phase2-backtest
-# intentionally — see PROTOCOL.md §9. A brand-new task branch's merge-base
-# must be computed against the real integration branch, not main, or the
-# range picked up on first push will include everything not yet merged to
-# main (i.e. all of Branch 2's history) instead of just this task's commits.
-# UPDATE this to "main" once Branch 2 completes and merges (see PROTOCOL.md
-# §9, "integration-branch note").
-INTEGRATION_BRANCH="feature/phase2-backtest"  # UPDATE TO "main" once Branch 2 merges
+# A brand-new task branch's merge-base is computed against the integration
+# branch, so the range on first push covers only this task's commits. That
+# branch is main since S2 closed (PROTOCOL.md §9).
+INTEGRATION_BRANCH="main"
 
 status=0
 

@@ -4,6 +4,15 @@
 
 > **Addendum (2026-08-14) — engine.py task split & renumbering (DEC-2).** The single "Task 7 — `engine.py`" below was split into three specs per the design-time split-points rule (DEC-2): **task-07** (`_fit_predict_returns` + `run_walk_forward`), **task-08** (`run_cpcv`), and **task-09** (`run_synthetic` + gate assembly + ledger integration + the single-seam spy test). The original "Task 8 — `__init__.py`" is renumbered **task-10**. The contracts and numeric oracles in the Task 7 / Task 8 sections below remain authoritative for content; only their task numbers are superseded. `docs/agent/specs/` is the authoritative source for task ids.
 
+> **Addendum (2026-12-23) — S2 closed.** This document is the July design, kept for history. The code, the task specs and the ADRs win wherever they differ from it. The main differences:
+>
+> - **Extra tasks:** task-11 (purge with off-event `t1`, ADR-056), task-12 (trial identity, ADR-054), task-13 (run store and verdict snapshots, ADR-055), task-14 (PSR overlap factor, ADR-057), task-15 (asset on every trial, daily PBO, ADR-058) and task-16 (PBO date coverage, ADR-059).
+> - **Storage:** `save_result` and `load_result` are gone. The trial ledger is `backtest/results/ledger.h5` (tracked in git). Runs and verdict snapshots are in `backtest.h5` (not tracked).
+> - **Trials:** deduplicated by asset, strategy and config, not by `config_hash` alone.
+> - **PBO matrix:** one asset, by UTC day, only trials that cover at least 75% of the candidate's days. It is no longer an inner join on `t0`.
+> - **Gates:** a fourth hard gate, must beat the benchmark (ADR-050). PSR ≈ `Φ(SR·√(n−1))` holds only when labels do not overlap.
+> - **Environment and branch:** pandas is pinned to 2.3.3 in `scripts/test.sh`, and the integration branch is `main`.
+
 **Goal:** Build the AFML statistical strategy-evaluation layer — the overfitting gate the `Backtest → Paper Trade → Live` pipeline hinges on.
 
 **Architecture:** 8-module package. Return-path-centric, price/Decimal/seam-free. Three eval modes (Walk-Forward, CPCV, O-U Monte Carlo) → a dense `paths` matrix → pure statistical metrics (Sharpe-Lo, PSR, DSR, PBO, HHI, DD/TuW) → a persisted tri-state gate verdict. A persistent, hash-deduped trial ledger supplies the multiple-testing bookkeeping (DSR `N`/`V`, PBO matrix).

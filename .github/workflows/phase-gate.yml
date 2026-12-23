@@ -9,19 +9,14 @@ name: Phase Gate
 # PAT's missing `workflow` scope (§7) and via GitHub branch-protection
 # making this check required.
 #
-# INTEGRATION BRANCH NOTE (2026-07-27): main lags feature/phase2-backtest
-# intentionally — Branch 2 development is still active there and hasn't
-# merged to main yet. This workflow therefore targets
-# feature/phase2-backtest, NOT main, until Branch 2 completes and merges.
-# GitHub Actions' `on.pull_request.branches` trigger does not support
-# expressions, so this branch name has to be a literal below — when Branch 2
-# finishes, update BOTH the trigger and the "Checkout base branch" step's
-# `ref:` to `main`, and re-point main's branch protection accordingly
-# (see PROTOCOL.md §9, "Deferred action — integration branch retarget").
+# INTEGRATION BRANCH NOTE (2026-12-23): the integration branch is main. It was
+# feature/phase2-backtest until S2 closed (PROTOCOL.md §9). GitHub Actions'
+# `on.pull_request.branches` trigger does not support expressions, so the
+# branch name has to be a literal below.
 
 on:
   pull_request:
-    branches: [feature/phase2-backtest]  # UPDATE TO [main] once Branch 2 merges
+    branches: [main]
     types: [opened, synchronize, reopened]
 
 jobs:
@@ -35,11 +30,14 @@ jobs:
           path: pr
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - name: Checkout base branch (currently feature/phase2-backtest — see note above)
+      - name: Checkout base branch (baseline for the ratchet)
         uses: actions/checkout@v4
         with:
           path: base
-          ref: feature/phase2-backtest  # UPDATE TO main once Branch 2 merges
+          # TEMPORARY, for the PR that brings S2 to main only: main's old test.sh
+          # writes no coverage.json/report.xml, so the baseline is the S2 branch.
+          # The next PR changes this to `main`.
+          ref: feature/phase2-backtest
 
       - name: Set up Python (for the checker script only — not the project's own tests, which run inside scripts/test.sh's Docker container)
         uses: actions/setup-python@v5

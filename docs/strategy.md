@@ -31,8 +31,10 @@ BTC/USD, ETH/USD on Kraken Pro
 
 ---
 
-## Backtest Targets (Phase 1 Pass Criteria)
-Before moving to paper trading, backtesting must show:
+## Backtest Targets (retired)
+**Retired by ADR-029 and ADR-050.** The backtest no longer replays this strategy on candles. A strategy
+moves to paper trading only with a final `pass` from the statistical gate in `backtest/`: PSR, DSR, PBO and
+must-beat-benchmark. The original targets, kept for history:
 - Win rate: > 40% (with 1:2 R/R, 40% win rate = profitable)
 - Profit factor: > 1.3
 - Maximum drawdown: < 15%
@@ -47,3 +49,7 @@ Never delete old entries — append new versions with dates.
 ### v1.0 — Initial baseline (Phase 1)
 Simple EMA crossover with RSI and volume filter.
 Purpose: Validate system architecture, not optimize for maximum returns.
+
+### 2026-12-11 — Baseline becomes the null benchmark (ADR-050)
+The v1.0 rules are unchanged, but this is no longer the strategy meant for live trading. It is the
+benchmark that every S3 machine-learning strategy must beat in the backtest gate.
