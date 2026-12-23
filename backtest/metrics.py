@@ -9,9 +9,11 @@ persistence, no engine-level aggregation across CPCV's phi paths (that is
 
 Formulas (locked, Q8-Q10):
   * PSR (Bailey-Lopez de Prado):
-      PSR = Phi((SR - SR*) * sqrt(n-1) / sqrt(1 - skew*SR + ((kurt-1)/4)*SR^2))
-    with `skew`/`kurt` bias-corrected sample moments (scipy `bias=False`),
-    `kurt` NON-EXCESS (scipy `fisher=False`, normal == 3).
+      PSR = Phi((SR - SR*) * sqrt((n-1)/F) / sqrt(1 - skew*SR + ((kurt-1)/4)*SR^2))
+    F = overlap factor (:func:`overlap_inflation`, ADR-057): how much
+    overlapping labels inflate the variance of the mean return; 1 when none
+    overlap. `skew`/`kurt` are bias-corrected sample moments (scipy
+    `bias=False`), `kurt` NON-EXCESS (scipy `fisher=False`, normal == 3).
   * DSR = PSR with SR* replaced by the expected max Sharpe across N trials:
       SR*_deflated = sqrt(V) * [(1-gamma)*Phi^-1(1-1/N) + gamma*Phi^-1(1-1/(N*e))]
     gamma = Euler-Mascheroni constant, V = variance of trial Sharpes, N =
@@ -40,6 +42,7 @@ from scipy import stats
 __all__ = [
     "sharpe",
     "sharpe_lo",
+    "overlap_inflation",
     "psr",
     "expected_max_sharpe",
     "deflated_sharpe",
@@ -111,29 +114,81 @@ def sharpe_lo(returns, q: float) -> float:
     return float(sr * eta)
 
 
-def psr(returns, sr_star: float = 0.0) -> float:
+def overlap_inflation(returns: pd.Series, t1: pd.Series) -> float:
+    """Variance inflation from overlapping labels (ADR-057).
+
+    ``returns`` and ``t1`` (event end times) are both indexed by event start.
+    With ``z = returns - mean(returns)``::
+
+        F = max(1, 1 + 2 * (sum of z_i * z_j over overlapping pairs) / sum(z_i^2))
+
+    Events ``i`` before ``j`` overlap when ``t0_j < t1_i``. The comparison is
+    strict: an event that starts exactly when another ends shares no price
+    move with it. With no overlapping pair the result is exactly ``1.0``.
+    :func:`psr` divides its ``n - 1`` by ``F``.
+
+    Known limit: only overlap is corrected. Correlation between bets that do
+    not overlap is not.
+
+    ``t1`` values are not checked: every run has already passed them through
+    the purge kernel (ADR-056).
+
+    Raises
+    ------
+    ValueError
+        If the two indexes differ, or the index has duplicates or is not
+        increasing; or if ``returns`` have zero variance.
+    """
+    index = returns.index
+    if not (
+        index.equals(t1.index) and index.is_unique and index.is_monotonic_increasing
+    ):
+        raise ValueError(
+            "overlap_inflation: returns and t1 must share the same unique, "
+            "increasing index."
+        )
+    r = returns.to_numpy(dtype=float)
+    z = r - r.mean()
+    total = float(z @ z)
+    if total == 0:
+        raise ValueError(
+            "overlap_inflation: returns have zero variance (a constant series)."
+        )
+    # Event i overlaps events i+1 .. stop[i]-1; t1 == t0 gives an empty range.
+    cumulative = np.concatenate([[0.0], np.cumsum(z)])
+    start = np.arange(1, len(z) + 1)
+    stop = np.maximum(index.searchsorted(pd.DatetimeIndex(t1), side="left"), start)
+    pairs = float(z @ (cumulative[stop] - cumulative[start]))
+    return max(1.0, 1.0 + 2.0 * pairs / total)
+
+
+def psr(returns, sr_star: float = 0.0, inflation: float = 1.0) -> float:
     """Probabilistic Sharpe Ratio (Bailey-Lopez de Prado).
 
-    ``Phi((SR - sr_star) * sqrt(n-1) / sqrt(1 - skew*SR + ((kurt-1)/4)*SR^2))``.
+    ``Phi((SR - sr_star) * sqrt((n-1)/inflation)
+    / sqrt(1 - skew*SR + ((kurt-1)/4)*SR^2))``.
     ``skew``/``kurt`` are bias-corrected sample moments (``bias=False``);
     ``kurt`` is NON-EXCESS (``fisher=False`` -- a normal distribution gives
-    ``kurt == 3``, not 0).
+    ``kurt == 3``, not 0). ``inflation`` is the overlap factor from
+    :func:`overlap_inflation` (ADR-057); the default 1 means no overlap.
 
     Raises
     ------
     ValueError
         If ``returns`` has fewer than 2 observations (propagated from
         :func:`sharpe`'s empty/constant-series guards, plus an explicit
-        ``n >= 2`` check here).
+        ``n >= 2`` check here), or if ``inflation`` is below 1 or ``NaN``.
     """
     r = np.asarray(returns, dtype=float)
     n = r.size
     if n < 2:
         raise ValueError(f"psr: need at least 2 observations, got n={n!r}.")
+    if not inflation >= 1:
+        raise ValueError(f"psr: inflation must be >= 1, got {inflation!r}.")
     sr = sharpe(r)
     skew = stats.skew(r, bias=False)
     kurt = stats.kurtosis(r, bias=False, fisher=False)
-    numerator = (sr - sr_star) * np.sqrt(n - 1)
+    numerator = (sr - sr_star) * np.sqrt((n - 1) / inflation)
     denom = np.sqrt(1 - skew * sr + ((kurt - 1) / 4) * sr**2)
     return float(stats.norm.cdf(numerator / denom))
 
@@ -167,17 +222,20 @@ def expected_max_sharpe(var_sr: float, n_trials: int) -> float:
 
 
 def deflated_sharpe(
-    returns, sr_variance_across_trials: float, n_trials: int
+    returns, sr_variance_across_trials: float, n_trials: int, inflation: float = 1.0
 ) -> float:
     """Deflated Sharpe Ratio: PSR benchmarked against the expected max
     Sharpe across ``n_trials`` (the multiple-testing correction).
 
-    ``deflated_sharpe(r, V, N) == psr(r, sr_star=expected_max_sharpe(V, N))``.
+    ``deflated_sharpe(r, V, N, F) ==
+    psr(r, sr_star=expected_max_sharpe(V, N), inflation=F)``.
     Decreasing in ``N`` at fixed ``V`` -- more trials make the same
-    realized Sharpe less convincing.
+    realized Sharpe less convincing. ``inflation`` is the overlap factor
+    (ADR-057); it does not change the expected max Sharpe. :func:`psr` raises
+    ``ValueError`` if it is below 1 or ``NaN``.
     """
     sr_star = expected_max_sharpe(sr_variance_across_trials, n_trials)
-    return psr(returns, sr_star=sr_star)
+    return psr(returns, sr_star=sr_star, inflation=inflation)
 
 
 def pbo(returns_matrix, n_partitions: int = 16) -> tuple:
