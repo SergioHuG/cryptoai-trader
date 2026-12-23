@@ -83,7 +83,7 @@ crosses the `SignalPacket` Decimal seam.
 - **Single shared seam:** all three modes route through `_fit_predict_returns`;
   `paths: pd.DataFrame` is the one cross-module currency.
 - **No prices / no Decimal** in this package — `event_returns` is an input.
-- **Docker (3.11 / pandas 2.2) authoritative.** 100% module coverage, zero pragmas.
+- **Docker (3.11 / pandas 2.3.3, pinned in `scripts/test.sh`) authoritative.** 100% module coverage, zero pragmas.
 - Saved runs and verdict snapshots (`results/backtest.h5`) are never committed. The trial ledger
   (`results/ledger.h5`) is (ADR-053).
 
