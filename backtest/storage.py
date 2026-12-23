@@ -26,7 +26,7 @@ Everything here is append-ONLY by design. For the ledger that is the
 "you can't hide trials" ethic (Q11): :func:`append_trial` raises rather
 than overwrite if a ``trial_id`` already exists, and no function here
 ever drops a trial based on identity collisions -- deduping by
-``(strategy_id, config_hash)`` (benchmarks skipped) is
+``(asset, strategy_id, config_hash)`` (benchmarks skipped, ADR-058) is
 :mod:`backtest.ledger`'s reduction-time concern, not a storage-time one.
 Benchmark records are stored and loaded like any other.
 Re-running the same config on purpose is a normal, expected event that
@@ -82,8 +82,8 @@ def append_trial(record: TrialRecord, store_path: Path) -> None:
     are handled by dedup at read time).
 
     Persists ``record.returns`` as the table body; every other field
-    (including ``strategy_id`` and ``is_benchmark``) is written as a
-    ``storer.attrs`` scalar.
+    (including ``strategy_id``, ``is_benchmark`` and ``asset``) is written
+    as a ``storer.attrs`` scalar.
 
     Raises
     ------
@@ -111,16 +111,17 @@ def append_trial(record: TrialRecord, store_path: Path) -> None:
         storer.attrs["n_bets"] = record.n_bets
         storer.attrs["strategy_id"] = record.strategy_id
         storer.attrs["is_benchmark"] = record.is_benchmark
+        storer.attrs["asset"] = record.asset
 
 
 def load_ledger(store_path: Path) -> list:
     """Load every trial ever appended, as a ``list[TrialRecord]`` --
-    deduping (by ``(strategy_id, config_hash)``, CPCV before walk-forward,
-    then latest ``created_at``; benchmarks skipped) is
+    deduping (by ``(asset, strategy_id, config_hash)``, CPCV before
+    walk-forward, then latest ``created_at``; benchmarks skipped; ADR-058) is
     :mod:`backtest.ledger`'s job, not this function's; this returns the
     full, undeduped physical record, benchmark records included.
-    ``strategy_id`` and ``is_benchmark`` are normalized with ``str`` and
-    ``bool`` because pytables can return numpy scalars.
+    ``strategy_id``, ``asset`` and ``is_benchmark`` are normalized with
+    ``str`` and ``bool`` because pytables can return numpy scalars.
 
     Raises
     ------
@@ -149,6 +150,7 @@ def load_ledger(store_path: Path) -> list:
                     returns=returns,
                     strategy_id=str(attrs["strategy_id"]),
                     is_benchmark=bool(attrs["is_benchmark"]),
+                    asset=str(attrs["asset"]),
                 )
             )
     if not records:

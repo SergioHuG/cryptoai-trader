@@ -238,6 +238,15 @@ def deflated_sharpe(
     return psr(returns, sr_star=sr_star, inflation=inflation)
 
 
+def _split_sharpes(block: np.ndarray) -> np.ndarray:
+    """Per-column Sharpe of one half of a CSCV split; ``0`` for a trial with
+    zero standard deviation there (ADR-058)."""
+    std = block.std(axis=0, ddof=1)
+    return np.divide(
+        block.mean(axis=0), std, out=np.zeros_like(std), where=std != 0
+    )
+
+
 def pbo(returns_matrix, n_partitions: int = 16) -> tuple:
     """Probability of Backtest Overfitting via CSCV (Bailey et al.).
 
@@ -250,6 +259,10 @@ def pbo(returns_matrix, n_partitions: int = 16) -> tuple:
     ``PBO = mean(lambda <= 0)`` -- the fraction of splits in which the
     IS-best trial performed at or below the OOS median (the overfitting
     signature).
+
+    A trial whose returns have zero standard deviation in one half of a split
+    (typically days without bets) gets a Sharpe of 0 there, in sample and out
+    of sample (ADR-058).
 
     Parameters
     ----------
@@ -302,17 +315,8 @@ def pbo(returns_matrix, n_partitions: int = 16) -> tuple:
         is_rows = np.concatenate([groups[g] for g in sorted(is_set)])
         oos_rows = np.concatenate([groups[g] for g in oos_groups])
 
-        is_ret = r[is_rows, :]
-        oos_ret = r[oos_rows, :]
-
-        is_std = is_ret.std(axis=0, ddof=1)
-        is_std_safe = np.where(is_std == 0, np.nan, is_std)
-        is_sharpe = is_ret.mean(axis=0) / is_std_safe
-        best_idx = int(np.nanargmax(is_sharpe))
-
-        oos_std = oos_ret.std(axis=0, ddof=1)
-        oos_std_safe = np.where(oos_std == 0, np.nan, oos_std)
-        oos_sharpe = oos_ret.mean(axis=0) / oos_std_safe
+        best_idx = int(np.nanargmax(_split_sharpes(r[is_rows, :])))
+        oos_sharpe = _split_sharpes(r[oos_rows, :])
 
         order = np.argsort(oos_sharpe)
         ranks = np.empty(n)
