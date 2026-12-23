@@ -18,7 +18,7 @@ crosses the `SignalPacket` Decimal seam.
 | Module | Responsibility |
 |---|---|
 | `config.py` | `BacktestConfig` — frozen recipe dataclass; `config_hash()` is half of the trial dedup key, with `strategy_id` (ADR-054). Mirrors `LabelConfig`. |
-| `metrics.py` | Pure statistics on return arrays / a (T×N) trial matrix: `sharpe`, `sharpe_lo`, `psr`, `expected_max_sharpe`, `deflated_sharpe`, `pbo`, `hhi_*`, `drawdown_tuw`. (scipy.stats) |
+| `metrics.py` | Pure statistics on return arrays / a (T×N) trial matrix: `sharpe`, `sharpe_lo`, `overlap_inflation`, `psr`, `expected_max_sharpe`, `deflated_sharpe`, `pbo`, `hhi_*`, `drawdown_tuw`. (scipy.stats) |
 | `paths.py` | Pure combinatorial φ-path reconstruction for CPCV — `reconstruct_paths(...)` → dense `paths` matrix. |
 | `synthetic.py` | O-U / AR(1)-on-returns null: `fit_ou` (OLS) + `simulate` (seeded `default_rng`, mean-init, fixed burn-in). |
 | `ledger.py` | Pure trial-record model + reductions (`n_trials`, `sr_variance`, (T×N) matrix assembly). Dedup by `(strategy_id, config_hash)`; benchmark records excluded. |
@@ -65,9 +65,12 @@ crosses the `SignalPacket` Decimal seam.
   **provisional** while any UNAVAILABLE, **final** once all four are available.
   Advisory (non-blocking): Sharpe-Lo, HHI×3, max-DD, max-TuW, synthetic
   percentile. CPCV gate = **median-path PSR ≥ 0.95**.
+- **Overlap factor (ADR-057):** triple-barrier labels overlap, so PSR uses `(n − 1) / F` instead of `n − 1`.
+  `F` is computed per path by `overlap_inflation` and applies to PSR, min-path PSR, DSR and the benchmark
+  gate. It is 1 when no labels overlap. Runs carry it as `BacktestResult.inflation`; synthetic runs have none.
 
 ## Critical rules
-- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-044). Do not re-litigate;
+- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-057). Do not re-litigate;
   any deviation is a new ADR.
 - **AFML-faithful, deviations flagged:** `predict()`-only (vs `cv_score`'s
   proba), per-fold `clone` (vs re-fit) — the latter unblocks parked CPCV
@@ -82,7 +85,7 @@ crosses the `SignalPacket` Decimal seam.
   (`results/ledger.h5`) is (ADR-053).
 
 ## Testing requirements
-- Red-first TDD; verified numeric oracles baked in — PSR ≈ Φ(SR·√(n−1));
+- Red-first TDD; verified numeric oracles baked in — PSR ≈ Φ(SR·√(n−1)) with no label overlap;
   DD on `1→1.2→0.9→1.5` = 0.25; HHI uniform ≈ 0, concentrated ≈ 0.96;
   PBO noise ≈ 0.45 / edge ≈ 0 / overfit ≈ 0.99; O-U same-seed byte-identical.
 - Stub estimators (`predict()` returns a known side vector) for exact
