@@ -23,8 +23,9 @@ combination's test set is the UNION of its k blocks (possibly
 non-contiguous); and each block's embargo is computed and applied
 independently against the FULL bar grid before a single
 ``_purge_embargo`` call purges train around all k embargoed blocks at
-once. Path-reconstruction (the `phi` backtest-path matrix) is deferred to
-Phase 2 -- this module only yields the combinatorial splits.
+once. This module only yields the combinatorial splits; the `phi`
+backtest-path matrix is built by ``backtest.paths.reconstruct_paths``
+(ADR-032).
 """
 from __future__ import annotations
 

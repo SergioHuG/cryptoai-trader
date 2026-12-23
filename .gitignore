@@ -30,6 +30,7 @@ htmlcov/
 # Backtest results — can be large
 backtest/results/*
 !backtest/results/.gitkeep
+!backtest/results/ledger.h5
 
 # Database
 *.db
@@ -51,3 +52,5 @@ Thumbs.db
 # Logs
 *.log
 logs/
+coverage.json
+report.xml

@@ -6,37 +6,33 @@ The human (final approver) reviews every trade signal before execution.
 Claude Code is a development partner — not an autonomous decision maker.
 
 ## Current Phase
-**PHASE 0 — Repository Foundation & Data Pipeline**
-Progress: Setting up repository structure, dependencies, and Kraken data connection.
-Next: Backtesting engine → Paper trading → Live execution (Phase 3 only)
+**S2 (backtest engine and overfitting gates) closed 2026-12-23. Next: S3, the ML signal.**
+The AFML statistical strategy-evaluation layer is built; its design and contracts live in
+`backtest/CLAUDE.md`. The governing build protocol is `docs/agent/PROTOCOL.md`. The integration
+branch is `main`. Live task and branch status lives in Notion, not in this file.
+Ladder ahead: Backtest → Paper → Live.
 
 ---
 
 ## Architecture Overview
+Built today (S0–S2) and planned stages, per ADR-049 (no LLM in the signal path) and ADR-050.
 ```
-Kraken Data Feed (CCXT)
-        ↓
-  Async Event Bus (asyncio)
-        ↓
- Signal Agents (parallel)
- - Technical (EMA/RSI/Volume)
- - Sentiment
- - Fundamental
-        ↓
- LLM Synthesizer Agent
- (builds human-readable case)
-        ↓
- Risk Management Gate ← HARDCODED LIMITS, NEVER BYPASSED
-        ↓
- Telegram Push Notification
-        ↓
- React Dashboard (charts + reasoning)
-        ↓
- Human: Approve / Reject (60-90 second window)
-        ↓
- Execution Agent (Kraken API)
-        ↓
- Trade Logger (PostgreSQL)
+Kraken (CCXT) ── OHLCV candles ──► agents/technical.py  (EMA 9/21 + RSI + volume; Decimal)
+      │                                   │  ADR-050: null benchmark S3 must beat
+      │                                   ▼
+      │                          agents/coordinator.py  (deterministic, sequential)
+      │                                   ▼
+      │                          agents/risk.py  ← HARDCODED LIMITS, NEVER BYPASSED
+      │                                   ▼
+      │                          notifications/telegram.py  (approve/cancel, 90 s, long-poll)
+      │
+      └── trades ──► data/bars.py (dollar bars) ──► research/labels → weights → validation
+                                                     ──► backtest/  (S2 statistical gate)
+
+Planned: S3 research/models (primary model + meta-labeling) → research/seam.py SignalPacket
+         → S4 bet sizing (≤ ADR-006 ceiling) → risk gate → Telegram + React dashboard
+         (template explainer) → S5 execution/paper.py → S6 execution/live.py (--live only).
+No sentiment/fundamental agents, no event bus, no LLM synthesizer (ADR-049).
 ```
 
 ---
@@ -56,9 +52,11 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 
 ## Trading Parameters
 - **Exchange:** Kraken Pro (via CCXT library)
-- **Assets Phase 1:** BTC/USD, ETH/USD
-- **Timeframe:** 15-minute candles (intraday)
-- **Strategy:** EMA 9/21 crossover + RSI confirmation + volume filter, 1:2 R/R
+- **Assets:** BTC/USD, ETH/USD
+- **Timeframe:** 15-minute candles for live signals (intraday); 1-hour for historical backtest (ADR-003)
+- **Backtest layer:** scores per-event bet returns, not candles — it does **not** replay this
+  strategy candle-by-candle (EMA-replay design retired, ADR-029). See `backtest/CLAUDE.md`.
+- **Baseline (null benchmark, ADR-050):** EMA 9/21 + RSI + volume — S3 must beat it; not the live strategy
 - **Default mode:** Paper trading — live requires explicit `--live` flag
 
 ---
@@ -71,8 +69,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 | API framework | FastAPI |
 | Exchange integration | CCXT |
 | Database | PostgreSQL (SQLAlchemy + Alembic) |
-| Cache | Redis |
-| Event bus | asyncio + queues |
+| Cache | none (Redis retired by ADR-049; config removal pending a post-pilot PR) |
 | Frontend | React |
 | Notifications | Telegram Bot API |
 | Secrets (local) | `.env` via python-dotenv |
@@ -93,7 +90,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 - All database changes go through Alembic migrations, never raw schema edits
 
 ### Architecture Rules
-- `execution/live.py` is OFF LIMITS — file stays empty until Phase 3
+- `execution/live.py` is OFF LIMITS — file stays empty until the Live stage
 - Paper trading is always the default execution mode
 - All trade execution MUST pass through `agents/risk.py` gate first — no exceptions
 - Docker Compose is the only way to run the full stack locally
@@ -115,10 +112,11 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 
 ---
 
-## Validation Phases
-- **Phase 1 (current):** Backtest on 6-12 months Kraken historical data
-- **Phase 2:** Paper trade 4 weeks minimum with full stack running
-- **Phase 3:** Live trading only after Phase 2 shows consistent positive expectancy
+## Validation Ladder
+The strategy advances through three stages, in order:
+- **Backtest** (current stage): statistical evaluation on 6–12 months of Kraken historical data
+- **Paper:** paper-trade 4 weeks minimum with the full stack running
+- **Live:** live trading only after Paper shows consistent positive expectancy
 
 ---
 

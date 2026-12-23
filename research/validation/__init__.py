@@ -11,7 +11,8 @@ Public surface:
   * PurgedKFold               -- contiguous purged K-fold splitter
     (AFML 7.3).
   * CombinatorialPurgedKFold  -- combinatorial purged splitter (AFML
-    Ch.12); path-reconstruction is deferred to Phase 2.
+    Ch.12). Its test folds are rebuilt into backtest paths by
+    backtest.paths.reconstruct_paths (ADR-032).
   * MyPipeline, cv_score      -- the orchestrator (AFML 7.4 / Ch.7):
     sample_weight-aware Pipeline plus the fit-predict-score loop driving
     either splitter above.
