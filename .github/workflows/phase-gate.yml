@@ -34,10 +34,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: base
-          # TEMPORARY, for the PR that brings S2 to main only: main's old test.sh
-          # writes no coverage.json/report.xml, so the baseline is the S2 branch.
-          # The next PR changes this to `main`.
-          ref: feature/phase2-backtest
+          ref: main
 
       - name: Set up Python (for the checker script only — not the project's own tests, which run inside scripts/test.sh's Docker container)
         uses: actions/setup-python@v5
