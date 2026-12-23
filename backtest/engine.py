@@ -35,7 +35,7 @@ from research.validation.cv import MyPipeline  # public (Q14)
 from research.validation.cpcv import CombinatorialPurgedKFold  # public (Q5)
 from backtest.config import BacktestConfig
 from backtest.ledger import TrialRecord, assemble_matrix, n_trials, sr_variance
-from backtest.metrics import deflated_sharpe, pbo, psr, sharpe
+from backtest.metrics import deflated_sharpe, overlap_inflation, pbo, psr, sharpe
 from backtest.paths import reconstruct_paths
 from backtest.storage import (
     append_run,
@@ -103,6 +103,10 @@ class BacktestResult:
     Type identity is fixed in task-07. task-08 and task-09 may ADD fields, but
     every added field must be optional with a default so task-07 construction
     sites and tests never break.
+
+    inflation holds one overlap factor per path, in column order (ADR-057),
+    and psr already uses it. It is None for run_synthetic, whose simulated
+    returns have no labels.
     """
 
     config_hash: str
@@ -113,6 +117,7 @@ class BacktestResult:
     gates: GateResult | None
     trial_id: str | None = None             # None = not registered
     null_percentile: float | None = None    # run_synthetic only
+    inflation: tuple[float, ...] | None = None    # one overlap factor per path; None for run_synthetic
 
 
 def _check_aligned(X: pd.DataFrame, **others) -> None:
@@ -160,6 +165,13 @@ def _default_position_fn(sides):
     return sides
 
 
+def _path_inflation(paths: pd.DataFrame, t1: pd.Series) -> tuple[float, ...]:
+    """One overlap factor per path, in column order (ADR-057). t1 is selected
+    by the paths index: walk-forward paths cover only the test events."""
+    events = t1.loc[paths.index]
+    return tuple(overlap_inflation(paths[j], events) for j in paths.columns)
+
+
 def _ledger_in_use(ledger_path: Path | None) -> Path:
     """ledger_path when given, else DEFAULT_LEDGER_PATH read at call time."""
     return ledger_path if ledger_path is not None else DEFAULT_LEDGER_PATH
@@ -184,8 +196,8 @@ def _register_trial(
     """Append one TrialRecord for a real-data run (ADR-037) and return the
     result with its trial_id; return it unchanged when register_trial is false.
 
-    The run itself (paths, sharpe, psr, config) is then saved to the run store
-    under the same trial_id (ADR-055). The ledger is written first and a failed
+    The run itself (paths, sharpe, psr, inflation, config) is then saved to the
+    run store under the same trial_id (ADR-055). The ledger is written first and a failed
     run save propagates, so a failed save never hides a trial (ADR-037).
 
     strategy_id defaults to ``f"{estimator!r} on {list(X.columns)}"``. That
@@ -218,6 +230,7 @@ def _register_trial(
                 "created_at": result.created_at.isoformat(),
                 "sharpe": result.sharpe,
                 "psr": result.psr,
+                "inflation": result.inflation,
                 "config": asdict(config),
             },
             _run_store(ledger_path),
@@ -245,6 +258,9 @@ def run_walk_forward(
     takes it: an explicit, required Series, never derived or defaulted).
     Returns a thin BacktestResult: dense single-column paths, the single-path
     sharpe and psr scalars, config_hash, created_at, and gates=None.
+
+    psr uses the path's overlap factor, computed from its returns and the t1 of
+    the same test events and returned as the one-element inflation (ADR-057).
 
     When register_trial is true (the default), one "wf" TrialRecord is
     appended to ledger_path (DEFAULT_LEDGER_PATH when None) and the returned
@@ -281,13 +297,17 @@ def run_walk_forward(
 
     dense = pd.concat(pieces)
     values = dense.to_numpy()
+    paths = pd.DataFrame({0: dense})
+    path_sharpe = sharpe(values)  # first: a constant path raises sharpe's message
+    inflation = _path_inflation(paths, t1)
     result = BacktestResult(
         config_hash=config.config_hash(),
         created_at=pd.Timestamp.now(tz="UTC"),
-        paths=pd.DataFrame({0: dense}),
-        sharpe=sharpe(values),
-        psr=psr(values, sr_star=config.psr_benchmark),
+        paths=paths,
+        sharpe=path_sharpe,
+        psr=psr(values, sr_star=config.psr_benchmark, inflation=inflation[0]),
         gates=None,
+        inflation=inflation,
     )
     return _register_trial(
         result, "wf", estimator, X, config, register_trial, strategy_id,
@@ -321,6 +341,9 @@ def run_cpcv(
     (np.median: the midpoint of the two middle paths when phi is even; the
     two medians are taken independently and may come from different paths).
     For walk-forward the same fields mean "the single path".
+
+    Each path's psr uses that path's own overlap factor before the median is
+    taken; the factors are returned as inflation, in column order (ADR-057).
 
     When register_trial is true (the default), one "cpcv" TrialRecord is
     appended to ledger_path (DEFAULT_LEDGER_PATH when None): recorded Sharpe =
@@ -365,9 +388,10 @@ def run_cpcv(
         per_split_group_returns, config.n_groups, config.n_test_groups
     )
     path_sharpes = [sharpe(paths[j].to_numpy()) for j in paths.columns]
+    inflation = _path_inflation(paths, t1)
     path_psrs = [
-        psr(paths[j].to_numpy(), sr_star=config.psr_benchmark)
-        for j in paths.columns
+        psr(paths[j].to_numpy(), sr_star=config.psr_benchmark, inflation=factor)
+        for j, factor in zip(paths.columns, inflation, strict=True)
     ]
     result = BacktestResult(
         config_hash=config.config_hash(),
@@ -376,6 +400,7 @@ def run_cpcv(
         sharpe=float(np.median(path_sharpes)),
         psr=float(np.median(path_psrs)),
         gates=None,
+        inflation=inflation,
     )
     return _register_trial(
         result, "cpcv", estimator, X, config, register_trial, strategy_id,
@@ -402,7 +427,8 @@ def run_synthetic(
     on the path's t0 index (ADR-031). sharpe and psr are the medians over the
     simulated paths (psr at config.psr_benchmark); null_percentile is the
     fraction of simulated Sharpes strictly below the realized walk-forward
-    Sharpe. fit_ou / simulate raise on too-short, constant or non-stationary
+    Sharpe. No overlap factor applies: simulated returns have no labels, so
+    inflation is None (ADR-057). fit_ou / simulate raise on too-short, constant or non-stationary
     series; those raises propagate."""
     realized = run_walk_forward(
         estimator, X, y, event_returns, t1, config, position_fn, sample_weight,
@@ -475,6 +501,11 @@ def evaluate_gates(
     * Verdict: "fail" if any gate FAILs, else "pass"; prefixed "provisional_"
       while any gate is UNAVAILABLE.
 
+    Path j of the candidate uses the candidate's own overlap factor
+    result.inflation[j] in the min-path PSR, the DSR and the paired benchmark
+    PSR (ADR-057). The benchmark's factors are not used: the test is on the
+    candidate's returns.
+
     The numbers behind each gate are recorded on the GateResult (ADR-055):
     n_trials and evaluated_at always; sr_variance, dsr_value and pbo_value from
     2 trials up; benchmark_psr and benchmark_trial_id with a benchmark. Nothing
@@ -489,7 +520,12 @@ def evaluate_gates(
 
     paths = [result.paths[j].to_numpy() for j in result.paths.columns]
     psr_state = _state(result.psr >= config.gate_threshold)
-    psr_min_path = float(min(psr(p, sr_star=config.psr_benchmark) for p in paths))
+    psr_min_path = float(
+        min(
+            psr(p, sr_star=config.psr_benchmark, inflation=factor)
+            for p, factor in zip(paths, result.inflation, strict=True)
+        )
+    )
 
     n = n_trials(records)
     if n < 2:
@@ -497,7 +533,14 @@ def evaluate_gates(
         v = dsr_value = pbo_value = None
     else:
         v = sr_variance(records)
-        dsr_value = float(np.median([deflated_sharpe(p, v, n) for p in paths]))
+        dsr_value = float(
+            np.median(
+                [
+                    deflated_sharpe(p, v, n, inflation=factor)
+                    for p, factor in zip(paths, result.inflation, strict=True)
+                ]
+            )
+        )
         dsr_state = _state(dsr_value >= config.gate_threshold)
         pbo_value = pbo(
             assemble_matrix(records, min_overlap=config.pbo_partitions),
@@ -522,8 +565,9 @@ def evaluate_gates(
             psr(
                 result.paths[j].to_numpy(),
                 sr_star=sharpe(benchmark.paths[j].to_numpy()),
+                inflation=factor,
             )
-            for j in result.paths.columns
+            for j, factor in zip(result.paths.columns, result.inflation, strict=True)
         ]
         benchmark_psr = float(np.median(paired))
         benchmark_state = _state(benchmark_psr >= config.gate_threshold)
@@ -572,6 +616,7 @@ def load_run(
         psr=payload["psr"],
         gates=None,
         trial_id=trial_id,
+        inflation=tuple(payload["inflation"]),
     )
     return result, config
 

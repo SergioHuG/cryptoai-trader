@@ -274,7 +274,7 @@ def test_gate_evidence_recorded(monkeypatch):
     monkeypatch.setattr(
         engine,
         "psr",
-        lambda returns, sr_star=0.0: 0.5 if sr_star == 0.1 else paired(),
+        lambda returns, sr_star=0.0, inflation=1.0: 0.5 if sr_star == 0.1 else paired(),
     )
 
     before = pd.Timestamp.now(tz="UTC")
@@ -331,7 +331,7 @@ def test_verdict_snapshots_round_trip():
 def test_snapshot_keeps_the_verdict_a_growing_ledger_changes(monkeypatch):
     a, _, _ = _trio()
     monkeypatch.setattr(
-        engine, "deflated_sharpe", lambda returns, v, n: 0.9 if n == 2 else 0.1
+        engine, "deflated_sharpe", lambda returns, v, n, inflation=1.0: 0.9 if n == 2 else 0.1
     )
     monkeypatch.setattr(engine, "pbo", lambda *args, **kwargs: (0.0, None))
     engine.save_verdict(engine.evaluate_gates(a, _config()))

@@ -316,7 +316,7 @@ def test_gates_benchmark_paired_median(tmp_path, monkeypatch):
         queued = list(values)
         received = []
 
-        def stub(returns, sr_star=0.0):
+        def stub(returns, sr_star=0.0, inflation=1.0):
             if sr_star == 0.1:
                 return 0.5
             received.append(sr_star)
