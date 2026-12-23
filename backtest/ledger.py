@@ -8,13 +8,17 @@ reductions over a list of records (``n_trials``, ``sr_variance``,
 ``assemble_matrix``); ``storage.py`` owns the HDF5 append/load
 mechanics. Nothing here touches disk.
 
-Dedup is by ``(strategy_id, config_hash)`` (task-12; ADR-037/038 as
-amended): benchmark records (``is_benchmark``, ADR-050) are skipped, and
-of the records sharing one identity a single survivor is kept -- CPCV
-outranks walk-forward whatever the dates (ADR-039), then the most recent
+Dedup is by ``(asset, strategy_id, config_hash)`` (ADR-037/038 as amended
+by ADR-054 and ADR-058): benchmark records (``is_benchmark``, ADR-050) are
+skipped, and of the records sharing one identity a single survivor is kept
+-- CPCV outranks walk-forward whatever the dates (ADR-039), then the most recent
 (``created_at``) wins. The rest are dropped before any reduction runs --
-``N`` counts distinct (strategy, config) identities, never raw record
-count.
+``N`` counts distinct (asset, strategy, config) identities, never raw
+record count.
+
+``N`` and ``V`` cover every asset in the ledger. The PBO matrix covers one
+asset, with returns summed by UTC day, so trials on it need common dates
+rather than common events (ADR-058).
 """
 from __future__ import annotations
 
@@ -35,7 +39,8 @@ class TrialRecord:
     Attributes:
         trial_id:    Unique identifier for this trial run (non-empty str).
         config_hash: The :class:`BacktestConfig` recipe hash this trial
-                     ran -- half of the dedup key, with ``strategy_id``.
+                     ran -- part of the dedup key, with ``asset`` and
+                     ``strategy_id`` (ADR-058).
         created_at:  Timestamp the trial was recorded (coerced to
                      ``pd.Timestamp``); breaks ties on dedup within a mode
                      (latest wins).
@@ -49,11 +54,15 @@ class TrialRecord:
         returns:     OOS bet-return series indexed by event ``t0`` (WF:
                      the single path; CPCV: per-event mean across the phi
                      paths). Non-empty.
-        strategy_id: Which strategy ran (``""`` = unnamed) -- the other
-                     half of the dedup key, so strategies sharing a config
-                     count separately.
+        strategy_id: Which strategy ran (``""`` = unnamed) -- part of
+                     the dedup key, so strategies sharing a config count
+                     separately.
         is_benchmark: ``True`` for an ADR-050 benchmark run, which is never
                      a candidate trial and is skipped by every reduction.
+        asset:       Traded symbol, spelled as in the data layer
+                     (``"BTC/USD"``; ``""`` = unnamed) -- part of the dedup
+                     key, so one strategy on two assets is two trials
+                     (ADR-058).
     """
 
     trial_id: str
@@ -65,6 +74,7 @@ class TrialRecord:
     returns: pd.Series
     strategy_id: str = ""        # "" = unnamed
     is_benchmark: bool = False   # True = ADR-050 benchmark run, never a candidate trial
+    asset: str = ""              # traded symbol, e.g. "BTC/USD"; "" = unnamed
 
     def __post_init__(self) -> None:
         if not self.trial_id:
@@ -105,8 +115,8 @@ def _rank(record) -> tuple:
 
 def _dedup_trials(records: list) -> list:
     """Skip benchmark records, then keep one record per
-    ``(strategy_id, config_hash)``: the highest :func:`_rank` (CPCV
-    before walk-forward, then latest ``created_at``; on an exact tie the
+    ``(asset, strategy_id, config_hash)`` (ADR-058): the highest
+    :func:`_rank` (CPCV before walk-forward, then latest ``created_at``; on an exact tie the
     first seen stays). The result is empty when every record is a
     benchmark. Order of the returned list is not significant -- callers
     reduce over it, never index positionally.
@@ -122,7 +132,7 @@ def _dedup_trials(records: list) -> list:
     for record in records:
         if record.is_benchmark:
             continue
-        key = (record.strategy_id, record.config_hash)
+        key = (record.asset, record.strategy_id, record.config_hash)
         existing = by_identity.get(key)
         if existing is None or _rank(record) > _rank(existing):
             by_identity[key] = record
@@ -131,7 +141,8 @@ def _dedup_trials(records: list) -> list:
 
 def n_trials(records: list) -> int:
     """Distinct trial count (``N``) -- records are deduped by
-    ``(strategy_id, config_hash)``, benchmarks skipped, before counting.
+    ``(asset, strategy_id, config_hash)``, benchmarks skipped, before
+    counting, so every asset counts (ADR-058).
     ``0`` for a benchmark-only ledger.
 
     Raises
@@ -163,18 +174,29 @@ def sr_variance(records: list) -> float:
     return float(np.var(sharpes, ddof=1))
 
 
+def _daily_returns(returns: pd.Series) -> pd.Series:
+    """Sum ``returns`` by the UTC day of the event start. ``index.values`` is
+    already UTC and timezone-naive, whatever timezone the index carries."""
+    days = pd.DatetimeIndex(returns.index.values).normalize()
+    return returns.groupby(days).sum()
+
+
 def assemble_matrix(records: list, min_overlap: int) -> pd.DataFrame:
-    """Assemble the ``(T, N)`` PBO trial matrix: one column per distinct
-    trial (deduped by ``(strategy_id, config_hash)``, benchmarks
-    skipped), inner-joined on
-    their common ``t0`` index.
+    """Assemble the ``(T, N)`` PBO trial matrix for one asset: one column per
+    distinct trial (deduped by ``(asset, strategy_id, config_hash)``,
+    benchmarks skipped), one row per UTC day (ADR-058).
+
+    Each trial's returns are summed by the UTC day of the event start. Rows
+    run daily from the latest first day to the earliest last day among the
+    trials, both included; a day without bets holds ``0.0``.
 
     Parameters
     ----------
     records:
-        Trial records (deduped internally by ``(strategy_id, config_hash)``).
+        Trial records (deduped internally), all on one asset once
+        benchmarks are skipped.
     min_overlap:
-        The minimum required post-join row count (``T``) -- callers pass
+        The minimum required number of common days (``T``) -- callers pass
         the CSCV partition count ``S`` here, since :func:`backtest.metrics.pbo`
         itself requires ``T >= S``.
 
@@ -183,14 +205,14 @@ def assemble_matrix(records: list, min_overlap: int) -> pd.DataFrame:
     pd.DataFrame
         Shape ``(T, N)``, columns labelled ``"{strategy_id}:{config_hash}"``
         (just ``config_hash`` when ``strategy_id`` is ``""``), index the
-        inner-joined ``t0`` timeline.
+        common days as timezone-naive UTC midnights.
 
     Raises
     ------
     ValueError
         If ``records`` is empty, fewer than 2 distinct trials remain
-        after dedup, or the inner-joined overlap is smaller than
-        ``min_overlap``.
+        after dedup, they hold more than one asset, or they have fewer than
+        ``min_overlap`` days in common.
     """
     deduped = _dedup_trials(records)
     if len(deduped) < 2:
@@ -198,17 +220,33 @@ def assemble_matrix(records: list, min_overlap: int) -> pd.DataFrame:
             f"assemble_matrix: need >= 2 distinct trial configs, got "
             f"{len(deduped)!r}."
         )
+    # Labels leave the asset out, so two assets could overwrite each other.
+    assets = {r.asset for r in deduped}
+    if len(assets) > 1:
+        raise ValueError(
+            f"assemble_matrix: trials must all be on one asset, got "
+            f"{sorted(assets)!r}."
+        )
     # Unique per identity; labelling by hash alone would silently drop
     # strategies that share a config.
-    series_by_label = {
+    daily_by_label = {
         (f"{r.strategy_id}:{r.config_hash}" if r.strategy_id else r.config_hash):
-            r.returns
+            _daily_returns(r.returns)
         for r in deduped
     }
-    matrix = pd.concat(series_by_label, axis=1, join="inner")
-    if len(matrix) < min_overlap:
+    days = pd.date_range(
+        max(daily.index.min() for daily in daily_by_label.values()),
+        min(daily.index.max() for daily in daily_by_label.values()),
+        freq="D",
+    )
+    if len(days) < min_overlap:
         raise ValueError(
-            f"assemble_matrix: inner-joined overlap ({len(matrix)!r} rows) "
-            f"is below the required minimum ({min_overlap!r})."
+            f"assemble_matrix: overlap ({len(days)!r} common days) is below "
+            f"the required minimum ({min_overlap!r})."
         )
-    return matrix
+    return pd.DataFrame(
+        {
+            label: daily.reindex(days, fill_value=0.0)
+            for label, daily in daily_by_label.items()
+        }
+    )

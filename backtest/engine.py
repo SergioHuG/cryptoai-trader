@@ -192,6 +192,7 @@ def _register_trial(
     strategy_id: str | None,
     is_benchmark: bool,
     ledger_path: Path | None,
+    asset: str,
 ) -> BacktestResult:
     """Append one TrialRecord for a real-data run (ADR-037) and return the
     result with its trial_id; return it unchanged when register_trial is false.
@@ -203,7 +204,8 @@ def _register_trial(
     strategy_id defaults to ``f"{estimator!r} on {list(X.columns)}"``. That
     fallback cannot see changes to labels, sample weights or position_fn, so
     callers must pass an explicit strategy_id whenever those vary between
-    runs of the same estimator and features."""
+    runs of the same estimator and features. A trial's identity is
+    (asset, strategy_id, config_hash) (ADR-058)."""
     if register_trial:
         trial_id = uuid.uuid4().hex
         append_trial(
@@ -220,6 +222,7 @@ def _register_trial(
                     else f"{estimator!r} on {list(X.columns)}"
                 ),
                 is_benchmark=is_benchmark,
+                asset=asset,
             ),
             _ledger_in_use(ledger_path),
         )
@@ -252,6 +255,7 @@ def run_walk_forward(
     strategy_id: str | None = None,
     is_benchmark: bool = False,
     ledger_path: Path | None = None,
+    asset: str = "",
 ) -> BacktestResult:
     """Anchored, past-only walk-forward over config.n_wf_splits test blocks.
     t1 holds each event's end time, indexed by t0 exactly like X (as cv_score
@@ -264,7 +268,11 @@ def run_walk_forward(
 
     When register_trial is true (the default), one "wf" TrialRecord is
     appended to ledger_path (DEFAULT_LEDGER_PATH when None) and the returned
-    result carries its trial_id; see _register_trial for strategy_id."""
+    result carries its trial_id; see _register_trial for strategy_id.
+
+    asset is the traded symbol, recorded on the trial (ADR-058). Use the same
+    string as the data layer, such as "BTC/USD": a blank or misspelled asset
+    puts the trial in a separate group for PBO."""
     _check_aligned(
         X, y=y, event_returns=event_returns, t1=t1, sample_weight=sample_weight
     )
@@ -311,7 +319,7 @@ def run_walk_forward(
     )
     return _register_trial(
         result, "wf", estimator, X, config, register_trial, strategy_id,
-        is_benchmark, ledger_path,
+        is_benchmark, ledger_path, asset,
     )
 
 
@@ -328,6 +336,7 @@ def run_cpcv(
     strategy_id: str | None = None,
     is_benchmark: bool = False,
     ledger_path: Path | None = None,
+    asset: str = "",
 ) -> BacktestResult:
     """Combinatorial purged cross-validation (AFML Ch.12) over
     C(config.n_groups, config.n_test_groups) splits, driven by
@@ -349,7 +358,11 @@ def run_cpcv(
     appended to ledger_path (DEFAULT_LEDGER_PATH when None): recorded Sharpe =
     the median path Sharpe, stored series = the per-event mean across the phi
     paths (Q11). The returned result carries its trial_id; see
-    _register_trial for strategy_id."""
+    _register_trial for strategy_id.
+
+    asset is the traded symbol, recorded on the trial (ADR-058). Use the same
+    string as the data layer, such as "BTC/USD": a blank or misspelled asset
+    puts the trial in a separate group for PBO."""
     _check_aligned(
         X, y=y, event_returns=event_returns, t1=t1, sample_weight=sample_weight
     )
@@ -404,7 +417,7 @@ def run_cpcv(
     )
     return _register_trial(
         result, "cpcv", estimator, X, config, register_trial, strategy_id,
-        is_benchmark, ledger_path,
+        is_benchmark, ledger_path, asset,
     )
 
 
@@ -490,10 +503,13 @@ def evaluate_gates(
       is ADR-039's fixed SR*, not the EMA benchmark) >= config.gate_threshold.
       Never UNAVAILABLE. The min-path PSR is reported in psr_min_path and
       never gates.
-    * DSR and PBO: UNAVAILABLE while the ledger holds fewer than 2 candidate
-      trials. DSR = median per-path deflated_sharpe(path, V, N) >=
-      gate_threshold; PBO = pbo(assemble_matrix(...))[0] <= pbo_threshold.
-      Too little overlap raises from backtest.ledger.
+    * DSR: UNAVAILABLE while the whole ledger holds fewer than 2 candidate
+      trials. Median per-path deflated_sharpe(path, V, N) >= gate_threshold,
+      with N and V over every asset.
+    * PBO: UNAVAILABLE while the candidate's asset, read from its ledger
+      record, has fewer than 2 candidate trials (ADR-058).
+      pbo(assemble_matrix(...))[0] <= pbo_threshold over that asset's trials
+      only. Too few common days raises from backtest.ledger.
     * Benchmark: UNAVAILABLE when no benchmark result is given. Otherwise the
       benchmark must be a registered CPCV benchmark on the same config and
       paths index, and the gate is the median over paths j of
@@ -507,9 +523,10 @@ def evaluate_gates(
     candidate's returns.
 
     The numbers behind each gate are recorded on the GateResult (ADR-055):
-    n_trials and evaluated_at always; sr_variance, dsr_value and pbo_value from
-    2 trials up; benchmark_psr and benchmark_trial_id with a benchmark. Nothing
-    is written to the run store; save_verdict does that."""
+    n_trials and evaluated_at always; sr_variance and dsr_value from 2 trials
+    up; pbo_value from 2 trials up on the candidate's asset; benchmark_psr and
+    benchmark_trial_id with a benchmark. Nothing is written to the run store;
+    save_verdict does that."""
     if result.config_hash != config.config_hash():
         raise ValueError(
             f"evaluate_gates: result.config_hash={result.config_hash!r} does not "
@@ -529,8 +546,8 @@ def evaluate_gates(
 
     n = n_trials(records)
     if n < 2:
-        dsr_state = pbo_state = GateState.UNAVAILABLE
-        v = dsr_value = pbo_value = None
+        dsr_state = GateState.UNAVAILABLE
+        v = dsr_value = None
     else:
         v = sr_variance(records)
         dsr_value = float(
@@ -542,8 +559,15 @@ def evaluate_gates(
             )
         )
         dsr_state = _state(dsr_value >= config.gate_threshold)
+
+    asset = next(r.asset for r in records if r.trial_id == result.trial_id)
+    same_asset = [r for r in records if r.asset == asset]
+    if n_trials(same_asset) < 2:
+        pbo_state = GateState.UNAVAILABLE
+        pbo_value = None
+    else:
         pbo_value = pbo(
-            assemble_matrix(records, min_overlap=config.pbo_partitions),
+            assemble_matrix(same_asset, min_overlap=config.pbo_partitions),
             n_partitions=config.pbo_partitions,
         )[0]
         pbo_state = _state(pbo_value <= config.pbo_threshold)
