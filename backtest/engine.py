@@ -34,7 +34,13 @@ from research.validation.purge import _purge_embargo  # private, deliberate (Q6)
 from research.validation.cv import MyPipeline  # public (Q14)
 from research.validation.cpcv import CombinatorialPurgedKFold  # public (Q5)
 from backtest.config import BacktestConfig
-from backtest.ledger import TrialRecord, assemble_matrix, n_trials, sr_variance
+from backtest.ledger import (
+    TrialRecord,
+    assemble_matrix,
+    comparable_trials,
+    n_trials,
+    sr_variance,
+)
 from backtest.metrics import deflated_sharpe, overlap_inflation, pbo, psr, sharpe
 from backtest.paths import reconstruct_paths
 from backtest.storage import (
@@ -94,6 +100,7 @@ class GateResult:
     sr_variance: float | None = None        # V when the gates were assembled
     benchmark_trial_id: str | None = None
     evaluated_at: pd.Timestamp | None = None
+    pbo_trials: int | None = None           # trials PBO compared, candidate included
 
 
 @dataclass(frozen=True)
@@ -506,10 +513,12 @@ def evaluate_gates(
     * DSR: UNAVAILABLE while the whole ledger holds fewer than 2 candidate
       trials. Median per-path deflated_sharpe(path, V, N) >= gate_threshold,
       with N and V over every asset.
-    * PBO: UNAVAILABLE while the candidate's asset, read from its ledger
-      record, has fewer than 2 candidate trials (ADR-058).
-      pbo(assemble_matrix(...))[0] <= pbo_threshold over that asset's trials
-      only. Too few common days raises from backtest.ledger.
+    * PBO: pbo(assemble_matrix(...))[0] <= pbo_threshold over the trials
+      comparable with the candidate: same asset (ADR-058), with dates covering
+      at least 75% of the candidate's days (comparable_trials, ADR-059).
+      UNAVAILABLE while there are fewer than 2, the candidate included. A
+      candidate whose own range is shorter than pbo_partitions days raises
+      from backtest.ledger.
     * Benchmark: UNAVAILABLE when no benchmark result is given. Otherwise the
       benchmark must be a registered CPCV benchmark on the same config and
       paths index, and the gate is the median over paths j of
@@ -523,10 +532,10 @@ def evaluate_gates(
     candidate's returns.
 
     The numbers behind each gate are recorded on the GateResult (ADR-055):
-    n_trials and evaluated_at always; sr_variance and dsr_value from 2 trials
-    up; pbo_value from 2 trials up on the candidate's asset; benchmark_psr and
-    benchmark_trial_id with a benchmark. Nothing is written to the run store;
-    save_verdict does that."""
+    n_trials, pbo_trials (the number of comparable trials, ADR-059) and
+    evaluated_at always; sr_variance and dsr_value from 2 trials up; pbo_value
+    from 2 comparable trials up; benchmark_psr and benchmark_trial_id with a
+    benchmark. Nothing is written to the run store; save_verdict does that."""
     if result.config_hash != config.config_hash():
         raise ValueError(
             f"evaluate_gates: result.config_hash={result.config_hash!r} does not "
@@ -560,14 +569,14 @@ def evaluate_gates(
         )
         dsr_state = _state(dsr_value >= config.gate_threshold)
 
-    asset = next(r.asset for r in records if r.trial_id == result.trial_id)
-    same_asset = [r for r in records if r.asset == asset]
-    if n_trials(same_asset) < 2:
+    candidate = next(r for r in records if r.trial_id == result.trial_id)
+    trials = comparable_trials(records, candidate)
+    if len(trials) < 2:
         pbo_state = GateState.UNAVAILABLE
         pbo_value = None
     else:
         pbo_value = pbo(
-            assemble_matrix(same_asset, min_overlap=config.pbo_partitions),
+            assemble_matrix(trials, min_overlap=config.pbo_partitions),
             n_partitions=config.pbo_partitions,
         )[0]
         pbo_state = _state(pbo_value <= config.pbo_threshold)
@@ -617,6 +626,7 @@ def evaluate_gates(
             sr_variance=v,
             benchmark_trial_id=benchmark_trial_id,
             evaluated_at=pd.Timestamp.now(tz="UTC"),
+            pbo_trials=len(trials),
         ),
     )
 
