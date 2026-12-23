@@ -19,6 +19,11 @@ record count.
 ``N`` and ``V`` cover every asset in the ledger. The PBO matrix covers one
 asset, with returns summed by UTC day, so trials on it need common dates
 rather than common events (ADR-058).
+
+PBO compares a candidate only with trials that cover at least
+``MIN_PBO_COVERAGE`` of its days (:func:`comparable_trials`, ADR-059), so one
+short trial cannot shrink the window for its whole asset. ``N`` and ``V``
+still count the trials left out.
 """
 from __future__ import annotations
 
@@ -27,7 +32,16 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-__all__ = ["TrialRecord", "n_trials", "sr_variance", "assemble_matrix"]
+__all__ = [
+    "TrialRecord",
+    "MIN_PBO_COVERAGE",
+    "n_trials",
+    "sr_variance",
+    "comparable_trials",
+    "assemble_matrix",
+]
+
+MIN_PBO_COVERAGE = 0.75     # share of the candidate's days a trial must cover (ADR-059)
 
 _VALID_MODES = frozenset({"wf", "cpcv"})
 
@@ -118,8 +132,9 @@ def _dedup_trials(records: list) -> list:
     ``(asset, strategy_id, config_hash)`` (ADR-058): the highest
     :func:`_rank` (CPCV before walk-forward, then latest ``created_at``; on an exact tie the
     first seen stays). The result is empty when every record is a
-    benchmark. Order of the returned list is not significant -- callers
-    reduce over it, never index positionally.
+    benchmark. Survivors are sorted by that key, not by the order the store
+    returns them in, which follows the random ``trial_id``: PBO breaks ties by
+    column order, so the order must be fixed (ADR-059).
 
     Raises
     ------
@@ -136,7 +151,7 @@ def _dedup_trials(records: list) -> list:
         existing = by_identity.get(key)
         if existing is None or _rank(record) > _rank(existing):
             by_identity[key] = record
-    return list(by_identity.values())
+    return [by_identity[key] for key in sorted(by_identity)]
 
 
 def n_trials(records: list) -> int:
@@ -174,11 +189,61 @@ def sr_variance(records: list) -> float:
     return float(np.var(sharpes, ddof=1))
 
 
+def _utc_days(index: pd.DatetimeIndex) -> pd.DatetimeIndex:
+    """The UTC day of each timestamp, as timezone-naive midnights. A naive
+    index is read as UTC."""
+    return pd.to_datetime(index, utc=True).tz_convert(None).normalize()
+
+
 def _daily_returns(returns: pd.Series) -> pd.Series:
-    """Sum ``returns`` by the UTC day of the event start. ``index.values`` is
-    already UTC and timezone-naive, whatever timezone the index carries."""
-    days = pd.DatetimeIndex(returns.index.values).normalize()
-    return returns.groupby(days).sum()
+    """Sum ``returns`` by the UTC day of the event start (ADR-058, ADR-059)."""
+    return returns.groupby(_utc_days(returns.index)).sum()
+
+
+def _day_range(record: TrialRecord) -> tuple[pd.Timestamp, pd.Timestamp]:
+    """The UTC days of a record's first and last event start."""
+    days = _utc_days(record.returns.index)
+    return days.min(), days.max()
+
+
+def comparable_trials(records: list, candidate: TrialRecord) -> list:
+    """The trials PBO may compare with ``candidate``, itself included
+    (ADR-059).
+
+    Takes the records on the candidate's asset, dedups them (benchmarks
+    skipped), and keeps those whose days cover at least ``MIN_PBO_COVERAGE``
+    of the candidate's days; exactly that share is enough. The result is in
+    dedup order, sorted by key.
+
+    A record's days run from the UTC day of its first event start to the UTC
+    day of its last, both included, so days without bets count. Shared days
+    are the overlap of two such ranges.
+
+    The candidate represents itself: it takes the place of whichever record
+    survived dedup for its own strategy and config, even if a later run had
+    replaced it.
+
+    Parameters
+    ----------
+    records:
+        The full ledger, any assets.
+    candidate:
+        The record being gated; one of ``records``.
+    """
+    first, last = _day_range(candidate)
+    needed = MIN_PBO_COVERAGE * ((last - first).days + 1)
+    trials = []
+    for record in _dedup_trials([r for r in records if r.asset == candidate.asset]):
+        if (record.strategy_id, record.config_hash) == (
+            candidate.strategy_id, candidate.config_hash
+        ):
+            record = candidate
+        start, end = _day_range(record)
+        # Zero or negative for disjoint ranges, which is always below needed.
+        shared = (min(last, end) - max(first, start)).days + 1
+        if shared >= needed:
+            trials.append(record)
+    return trials
 
 
 def assemble_matrix(records: list, min_overlap: int) -> pd.DataFrame:
