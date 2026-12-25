@@ -32,6 +32,8 @@ def _valid_kwargs(**overrides):
         psr_benchmark=0.0,
         gate_threshold=0.95,
         pbo_threshold=0.5,
+        round_trip_cost=0.0,
+        allow_short=True,
     )
     base.update(overrides)
     return base
@@ -215,8 +217,10 @@ class TestBacktestConfigHash:
             n_groups=6, n_test_groups=2, n_wf_splits=5, embargo_pct=0.01,
             n_sims=1000, seed=42, burn_in=100, pbo_partitions=16,
             psr_benchmark=0.0, gate_threshold=0.95, pbo_threshold=0.5,
+            round_trip_cost=0.0, allow_short=True,
         )
         cfg_b = BacktestConfig(
+            allow_short=True, round_trip_cost=0.0,
             pbo_threshold=0.5, gate_threshold=0.95, psr_benchmark=0.0,
             pbo_partitions=16, burn_in=100, seed=42, n_sims=1000,
             embargo_pct=0.01, n_wf_splits=5, n_test_groups=2, n_groups=6,

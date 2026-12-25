@@ -98,6 +98,8 @@ def _config(**overrides):
         psr_benchmark=0.1,
         gate_threshold=0.5,
         pbo_threshold=0.5,
+        round_trip_cost=0.0,
+        allow_short=True,
     )
     base.update(overrides)
     return BacktestConfig(**base)

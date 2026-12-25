@@ -82,6 +82,8 @@ def _walk_forward(t1):
         psr_benchmark=0.0,
         gate_threshold=0.95,
         pbo_threshold=0.5,
+        round_trip_cost=0.0,
+        allow_short=True,
     )
     event_returns = [0.01, -0.02, 0.03, 0.01, -0.01, 0.02,
                      0.03, -0.02, 0.01, 0.02, -0.03, 0.01]

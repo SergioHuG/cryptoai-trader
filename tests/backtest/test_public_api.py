@@ -140,6 +140,8 @@ def test_package_run_follows_engine_ledger_redirect(tmp_path):
         psr_benchmark=0.1,
         gate_threshold=0.5,
         pbo_threshold=0.5,
+        round_trip_cost=0.0,
+        allow_short=True,
     )
     X, y, event_returns, t1 = _data()
     result = backtest.run_cpcv(
