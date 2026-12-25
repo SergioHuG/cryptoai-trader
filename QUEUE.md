@@ -20,7 +20,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-18 | Kraken trade-file reader (ADR-060) | — | QUEUED |
 | task-19 | Dollar bars, 24 a day (ADR-060) | — | QUEUED |
 | task-20 | Eight S3 features (ADR-064) | — | QUEUED |
-| task-21 | `research/models/forest.py` (model wrapper with trade cutoff; ADR-065) | `docs/agent/specs/task-21.md` | SPEC READY |
+| task-21 | `research/models/forest.py` (model wrapper with trade cutoff; ADR-065) | `docs/agent/specs/task-21.md` | DONE |
 | task-22 | EMA benchmark adapter (ADR-050) | — | QUEUED |
 | task-23 | S3 runner (ADR-062, ADR-063, ADR-066) | — | QUEUED |
 | task-24 | S3 report (ADR-039, ADR-061) | — | QUEUED |
