@@ -34,9 +34,12 @@ crosses the `SignalPacket` Decimal seam.
   MC: `n_sims` cols). This is the **single cross-module currency** — `metrics`
   never branches on mode.
 - **Position:** default unit-sized primary — `clf.predict(X_test)` → side
-  ∈ {−1,0,+1} → `bet_return = position × event_returns`. `position_fn` injectable
-  (proba-sizing / meta-labeling arrive later as injected fns). Estimator contract
-  = **`predict()` only**.
+  ∈ {−1,0,+1} → `bet_return = position × event_returns − |position| × round_trip_cost`.
+  `position_fn` injectable (proba-sizing / meta-labeling arrive later as injected fns).
+  Estimator contract = **`predict()` only**.
+- **Costs and shorts (ADR-061):** every path is net of `round_trip_cost`. With `allow_short=False`, a negative
+  position becomes zero, after `position_fn` and before the cost. Both are required `BacktestConfig` fields, so
+  the benchmark always pays the same. The S3 values are fixed in ADR-066.
 
 ## Evaluation modes
 - **Walk-Forward** — anchored / expanding-window, past-only (train = all events
@@ -69,6 +72,7 @@ crosses the `SignalPacket` Decimal seam.
   **tri-state** PASS / FAIL / **UNAVAILABLE** (DSR: <2 trials in the ledger; PBO: <2 comparable trials on the same asset; benchmark:
   none supplied). Verdict = AND over available hard gates;
   **provisional** while any UNAVAILABLE, **final** once all four are available.
+  For S3, PBO is report-only: `pbo_threshold=1.0` always passes (ADR-066).
   Advisory (non-blocking): Sharpe-Lo, HHI×3, max-DD, max-TuW, synthetic
   percentile. CPCV gate = **median-path PSR ≥ 0.95**.
 - **Overlap factor (ADR-057):** triple-barrier labels overlap, so PSR uses `(n − 1) / F` instead of `n − 1`.
@@ -76,7 +80,7 @@ crosses the `SignalPacket` Decimal seam.
   gate. It is 1 when no labels overlap. Runs carry it as `BacktestResult.inflation`; synthetic runs have none.
 
 ## Critical rules
-- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-059). Do not re-litigate;
+- **Design-locked** (`/grill-me` Q1–Q15, ADR-029–ADR-048, ADR-050, ADR-052–ADR-066). Do not re-litigate;
   any deviation is a new ADR.
 - **AFML-faithful, deviations flagged:** `predict()`-only (vs `cv_score`'s
   proba), per-fold `clone` (vs re-fit) — the latter unblocks parked CPCV
