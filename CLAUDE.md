@@ -53,7 +53,9 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 ## Trading Parameters
 - **Exchange:** Kraken Pro (via CCXT library)
 - **Assets:** BTC/USD, ETH/USD
-- **Timeframe:** 15-minute candles for live signals (intraday); 1-hour for historical backtest (ADR-003)
+- **Timeframe:** 15-minute candles for live signals (ADR-003); S3 research and backtests use Kraken dollar bars,
+  24 a day on average (ADR-060)
+- **S3 strategy:** long-only, scored net of a 1.3% round-trip cost (ADR-061)
 - **Backtest layer:** scores per-event bet returns, not candles — it does **not** replay this
   strategy candle-by-candle (EMA-replay design retired, ADR-029). See `backtest/CLAUDE.md`.
 - **Baseline (null benchmark, ADR-050):** EMA 9/21 + RSI + volume — S3 must beat it; not the live strategy
