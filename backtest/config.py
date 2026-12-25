@@ -3,8 +3,9 @@
 A BacktestConfig fully determines the *semantics* of a backtest run: the
 CPCV group geometry, the walk-forward split count, the embargo fraction,
 the O-U Monte Carlo knobs, the PBO partition count, the PSR benchmark, the
-two gate thresholds (PSR/DSR vs PBO), and a schema version guarding
-against silent semantics collisions.
+two gate thresholds (PSR/DSR vs PBO), the round-trip trading cost and the
+short-selling switch (ADR-061), and a schema version guarding against
+silent semantics collisions.
 
 No locators (symbol, threshold, storage paths) live here -- deliberately,
 mirroring research.labels.config.LabelConfig (Q12). This hash is the
@@ -46,6 +47,13 @@ class BacktestConfig:
                          ``0 <= gate_threshold <= 1``.
         pbo_threshold:   Hard-gate pass threshold for PBO,
                          ``0 <= pbo_threshold <= 1``.
+        round_trip_cost: Cost of one full trade, in and out, as a fraction
+                         of the position: ``0.013`` is 1.3%. Must satisfy
+                         ``0 <= round_trip_cost < 1``. Required, so a run
+                         cannot leave it out by accident (ADR-061).
+        allow_short:     Whether negative positions are traded. When
+                         ``False`` they become zero and pay no cost. Must be
+                         a real ``bool``. Required (ADR-061).
         schema_version:  Version of the *backtest semantics* (not the
                          knobs). Lives inside :meth:`config_hash` so a
                          future change to backtest semantics cannot
@@ -63,6 +71,8 @@ class BacktestConfig:
     psr_benchmark: float
     gate_threshold: float
     pbo_threshold: float
+    round_trip_cost: float
+    allow_short: bool
     schema_version: int = 1
 
     def __post_init__(self) -> None:
@@ -122,6 +132,18 @@ class BacktestConfig:
             raise ValueError(
                 f"BacktestConfig.pbo_threshold must satisfy "
                 f"0 <= pbo_threshold <= 1, got {self.pbo_threshold!r}."
+            )
+        if not (0 <= self.round_trip_cost < 1):
+            raise ValueError(
+                f"BacktestConfig.round_trip_cost must satisfy "
+                f"0 <= round_trip_cost < 1, got {self.round_trip_cost!r}."
+            )
+        # A string such as "False" would count as true, and 1 would hash
+        # differently from True.
+        if not isinstance(self.allow_short, bool):
+            raise ValueError(
+                f"BacktestConfig.allow_short must be a bool, got "
+                f"{self.allow_short!r}."
             )
         if not self.schema_version >= 1:
             raise ValueError(

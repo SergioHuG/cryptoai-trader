@@ -111,6 +111,9 @@ class BacktestResult:
     every added field must be optional with a default so task-07 construction
     sites and tests never break.
 
+    paths holds returns net of trading costs, after the long-only switch
+    (ADR-061), so every number derived from them is net too.
+
     inflation holds one overlap factor per path, in column order (ADR-057),
     and psr already uses it. It is None for run_synthetic, whose simulated
     returns have no labels.
@@ -147,10 +150,20 @@ def _fit_predict_returns(
     test_pos,
     position_fn: Callable,
     sample_weight: pd.Series | None = None,
+    round_trip_cost: float = 0.0,
+    allow_short: bool = True,
 ) -> pd.Series:
-    """Clone the estimator, fit on train_pos, predict on test_pos, map predictions
-    to positions via position_fn, and return position * event_returns over test_pos
-    as a bet-return Series indexed by the test events' t0."""
+    """Clone the estimator, fit on train_pos, predict on test_pos, and return the
+    net bet returns over test_pos as a Series indexed by the test events' t0.
+
+    In this order (ADR-061): position_fn maps predictions to positions; when
+    allow_short is false, every negative position becomes zero; the return is
+    position * event_return - abs(position) * round_trip_cost. A flat position
+    and a blocked short therefore cost nothing.
+
+    The two settings default to no cost and shorts on only because frozen tests
+    call this private function directly. The run functions always pass both from
+    BacktestConfig, where they are required."""
     _check_aligned(
         X, y=y, event_returns=event_returns, sample_weight=sample_weight
     )
@@ -159,8 +172,11 @@ def _fit_predict_returns(
     pipe.fit(X.iloc[train_pos], y.iloc[train_pos], sample_weight=train_weight)
     sides = pipe.predict(X.iloc[test_pos])
     positions = np.asarray(position_fn(sides), dtype=float)
+    if not allow_short:
+        positions = np.maximum(positions, 0.0)
+    gross = positions * event_returns.iloc[test_pos].to_numpy(dtype=float)
     return pd.Series(
-        positions * event_returns.iloc[test_pos].to_numpy(dtype=float),
+        gross - np.abs(positions) * round_trip_cost,
         index=X.index[test_pos],
         name="bet_return",
     )
@@ -270,6 +286,9 @@ def run_walk_forward(
     Returns a thin BacktestResult: dense single-column paths, the single-path
     sharpe and psr scalars, config_hash, created_at, and gates=None.
 
+    The path is net of config.round_trip_cost, with shorts blocked when
+    config.allow_short is false (ADR-061).
+
     psr uses the path's overlap factor, computed from its returns and the t1 of
     the same test events and returned as the one-element inflation (ADR-057).
 
@@ -306,7 +325,8 @@ def run_walk_forward(
         pieces.append(
             _fit_predict_returns(
                 estimator, X, y, event_returns, train_pos, test_pos,
-                position_fn, sample_weight,
+                position_fn, sample_weight, config.round_trip_cost,
+                config.allow_short,
             )
         )
 
@@ -353,6 +373,9 @@ def run_cpcv(
     reconstruct_paths, the median per-path sharpe and median per-path psr
     scalars, config_hash, created_at, and gates=None.
 
+    Every path is net of config.round_trip_cost, with shorts blocked when
+    config.allow_short is false (ADR-061).
+
     For CPCV, ``sharpe`` and ``psr`` mean "median across the phi paths"
     (np.median: the midpoint of the two middle paths when phi is even; the
     two medians are taken independently and may come from different paths).
@@ -398,7 +421,8 @@ def run_cpcv(
             )
         bet_returns = _fit_predict_returns(
             estimator, X, y, event_returns, train_pos, test_pos,
-            position_fn, sample_weight,
+            position_fn, sample_weight, config.round_trip_cost,
+            config.allow_short,
         )
         per_split_group_returns[split_idx] = {
             g: bet_returns.loc[X.index[group_positions[g]]] for g in combo

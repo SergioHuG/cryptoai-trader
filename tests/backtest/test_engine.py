@@ -103,6 +103,8 @@ def _fixture_a():
         psr_benchmark=0.0,
         gate_threshold=0.95,
         pbo_threshold=0.5,
+        round_trip_cost=0.0,
+        allow_short=True,
     )
     return X, y, event_returns, t1, config
 
