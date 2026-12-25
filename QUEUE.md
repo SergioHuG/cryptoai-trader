@@ -16,6 +16,14 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-14 | `backtest/metrics.py` + `backtest/engine.py` (PSR accounts for overlapping labels; ADR-057) | `docs/agent/specs/task-14.md` | DONE |
 | task-15 | `backtest/ledger.py` + `backtest/storage.py` + `backtest/metrics.py` + `backtest/engine.py` (asset on every trial, daily PBO; ADR-058) | `docs/agent/specs/task-15.md` | DONE |
 | task-16 | `backtest/ledger.py` + `backtest/engine.py` (PBO compares trials with similar date coverage; ADR-059) | `docs/agent/specs/task-16.md` | DONE |
+| task-17 | `backtest/config.py` + `backtest/engine.py` (trading costs, long-only switch; ADR-061) | `docs/agent/specs/task-17.md` | SPEC READY |
+| task-18 | Kraken trade-file reader (ADR-060) | — | QUEUED |
+| task-19 | Dollar bars, 24 a day (ADR-060) | — | QUEUED |
+| task-20 | Eight S3 features (ADR-064) | — | QUEUED |
+| task-21 | Model wrapper with trade cutoff (ADR-065) | — | QUEUED |
+| task-22 | EMA benchmark adapter (ADR-050) | — | QUEUED |
+| task-23 | S3 runner (ADR-062, ADR-063, ADR-066) | — | QUEUED |
+| task-24 | S3 report (ADR-039, ADR-061) | — | QUEUED |
 
 ## Status values
 
