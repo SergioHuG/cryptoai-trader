@@ -10,6 +10,7 @@ Nothing outside this module talks directly to Kraken or Redis.
 | `kraken.py` | CCXT Kraken Pro integration — single source of truth for exchange communication |
 | `feeds.py` | Real-time WebSocket data streaming, 15-minute candle assembly |
 | `historical.py` | Historical OHLCV data fetching for backtesting |
+| `kraken_trades.py` | Reads Kraken's downloadable trade files for the S3 bars (ADR-060). The files stay outside the repo |
 | `cache.py` | Redis caching layer — signal state, recent candles, position state |
 
 ## Critical Rules
@@ -17,7 +18,8 @@ Nothing outside this module talks directly to Kraken or Redis.
 - All API keys come from `os.getenv()` — never hardcoded
 - Historical data fetching respects Kraken rate limits — always add delays between paginated requests
 - Redis cache has explicit TTLs on every key — nothing persists indefinitely
-- Data is always validated with Pydantic before leaving this module
+- Data is always validated with Pydantic before leaving this module. Exception: trade files have too many
+  rows for that, so `kraken_trades.py` checks them in bulk
 
 ## Assets (Phase 1)
 - BTC/USD
