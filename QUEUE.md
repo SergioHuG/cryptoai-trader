@@ -18,7 +18,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-16 | `backtest/ledger.py` + `backtest/engine.py` (PBO compares trials with similar date coverage; ADR-059) | `docs/agent/specs/task-16.md` | DONE |
 | task-17 | `backtest/config.py` + `backtest/engine.py` (trading costs, long-only switch; ADR-061) | `docs/agent/specs/task-17.md` | DONE |
 | task-18 | `data/kraken_trades.py` (Kraken trade-file reader; ADR-060) | `docs/agent/specs/task-18.md` | DONE |
-| task-19 | `data/dollar_bars.py` (S3 dollar bars, 24 a day; ADR-060) | `docs/agent/specs/task-19.md` | SPEC READY |
+| task-19 | `data/dollar_bars.py` (S3 dollar bars, 24 a day; ADR-060) | `docs/agent/specs/task-19.md` | DONE |
 | task-20 | `research/features/bar_features.py` (eight S3 features; ADR-064) | `docs/agent/specs/task-20.md` | DONE |
 | task-21 | `research/models/forest.py` (model wrapper with trade cutoff; ADR-065) | `docs/agent/specs/task-21.md` | DONE |
 | task-22 | EMA benchmark adapter (ADR-050) | — | QUEUED |
