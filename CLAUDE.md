@@ -26,7 +26,7 @@ Kraken (CCXT) ── OHLCV candles ──► agents/technical.py  (EMA 9/21 + RS
       │                                   ▼
       │                          notifications/telegram.py  (approve/cancel, 90 s, long-poll)
       │
-      └── trades ──► data/bars.py (dollar bars) ──► research/labels → weights → validation
+      └── trade files ──► data/kraken_trades.py → data/dollar_bars.py ──► research/labels → weights → validation
                                                      ──► backtest/  (S2 statistical gate)
 
 Planned: S3 research/models (primary model + meta-labeling) → research/seam.py SignalPacket

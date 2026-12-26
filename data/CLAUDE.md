@@ -11,6 +11,7 @@ Nothing outside this module talks directly to Kraken or Redis.
 | `feeds.py` | Real-time WebSocket data streaming, 15-minute candle assembly |
 | `historical.py` | Historical OHLCV data fetching for backtesting |
 | `kraken_trades.py` | Reads Kraken's downloadable trade files for the S3 bars (ADR-060). The files stay outside the repo |
+| `dollar_bars.py` | Builds and stores the S3 dollar bars, 24 a day on average (ADR-060). Replaces `bars.py`, which is kept until a cleanup task |
 | `cache.py` | Redis caching layer — signal state, recent candles, position state |
 
 ## Critical Rules
