@@ -31,6 +31,7 @@ Kraken (CCXT) ── OHLCV candles ──► agents/technical.py  (EMA 9/21 + RS
 
 S3 runs: `python -m research.s3_run check|run` (ADR-063). `run` registers real trials in the tracked ledger:
 only Sergio runs it, never an agent.
+`python -m research.s3_report` then gates the saved runs, saves the verdicts and says what the checkpoint decides.
 
 Planned: S3 research/models (primary model + meta-labeling) → research/seam.py SignalPacket
          → S4 bet sizing (≤ ADR-006 ceiling) → risk gate → Telegram + React dashboard
