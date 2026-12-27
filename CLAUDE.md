@@ -58,7 +58,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 - **S3 strategy:** long-only, scored net of a 1.3% round-trip cost (ADR-061)
 - **Backtest layer:** scores per-event bet returns, not candles — it does **not** replay this
   strategy candle-by-candle (EMA-replay design retired, ADR-029). See `backtest/CLAUDE.md`.
-- **Baseline (null benchmark, ADR-050):** EMA 9/21 + RSI + volume — S3 must beat it; not the live strategy
+- **Baseline (null benchmark, ADR-050):** EMA 9/21 + RSI + volume, run on S3 events by `research/ema_benchmark.py` — S3 must beat it; not the live strategy
 - **Default mode:** Paper trading — live requires explicit `--live` flag
 
 ---
