@@ -23,7 +23,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-21 | `research/models/forest.py` (model wrapper with trade cutoff; ADR-065) | `docs/agent/specs/task-21.md` | DONE |
 | task-22 | `research/ema_benchmark.py` (EMA benchmark on S3 events; ADR-050) | `docs/agent/specs/task-22.md` | DONE |
 | task-23 | `research/s3_run.py` (S3 runner; ADR-062, ADR-063, ADR-066) | `docs/agent/specs/task-23.md` | DONE |
-| task-24 | S3 report (ADR-039, ADR-061) | — | QUEUED |
+| task-24 | `research/s3_report.py` (S3 report; ADR-039, ADR-061, ADR-063) | `docs/agent/specs/task-24.md` | SPEC READY |
 
 ## Status values
 
