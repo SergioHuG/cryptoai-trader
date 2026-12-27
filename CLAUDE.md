@@ -29,6 +29,9 @@ Kraken (CCXT) ── OHLCV candles ──► agents/technical.py  (EMA 9/21 + RS
       └── trade files ──► data/kraken_trades.py → data/dollar_bars.py ──► research/labels → weights → validation
                                                      ──► backtest/  (S2 statistical gate)
 
+S3 runs: `python -m research.s3_run check|run` (ADR-063). `run` registers real trials in the tracked ledger:
+only Sergio runs it, never an agent.
+
 Planned: S3 research/models (primary model + meta-labeling) → research/seam.py SignalPacket
          → S4 bet sizing (≤ ADR-006 ceiling) → risk gate → Telegram + React dashboard
          (template explainer) → S5 execution/paper.py → S6 execution/live.py (--live only).
