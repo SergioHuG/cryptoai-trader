@@ -9,7 +9,7 @@ The constants below are HARDCODED. They are never:
 - Overridable by other agents
 - Changed without explicit human instruction
 """
-from decimal import Decimal
+from decimal import Decimal, ROUND_DOWN
 from dataclasses import dataclass
 from enum import Enum
 
@@ -17,10 +17,13 @@ from enum import Enum
 # These values were set during system design and are non-negotiable.
 # Changing them requires: (1) human instruction, (2) test updates, (3) documented ADR update.
 
-MAX_RISK_PER_TRADE_PCT: float = 0.01          # 1% of total capital per trade
+# The most a trade may lose at its stop, costs included, as a share of equity (ADR-006).
+MAX_RISK_PER_TRADE_PCT: float = 0.01          # 1% of equity per trade
 MAX_CONCURRENT_POSITIONS: int = 3              # Maximum open positions at once
 DAILY_DRAWDOWN_KILL_SWITCH_PCT: float = 0.05  # 5% daily loss → full system halt
 SIGNAL_TIMEOUT_SECONDS: int = 90              # Auto-cancel if no human response
+MAX_POSITION_FRACTION: Decimal = Decimal(1) / Decimal(3)  # Share of equity per position: 3 fit, unlevered
+ROUND_TRIP_COST: Decimal = Decimal("0.013")   # 1.3% of the entry: half on entry, half on exit (ADR-061)
 
 
 # ── Data Models ───────────────────────────────────────────────────────────────
@@ -38,6 +41,7 @@ class RejectionReason(Enum):
 class RiskValidationResult:
     approved: bool
     position_size: Decimal | None = None
+    # What this trade loses at its stop, costs included. Not always 1% of equity.
     risk_amount: Decimal | None = None
     rejection_reason: RejectionReason | None = None
     rejection_message: str | None = None
@@ -45,7 +49,7 @@ class RiskValidationResult:
 
 @dataclass
 class SystemState:
-    total_capital: Decimal
+    total_capital: Decimal      # equity: cash plus open positions at market price
     available_capital: Decimal
     open_positions: int
     daily_pnl_pct: float
@@ -136,27 +140,34 @@ class RiskGate:
                 rejection_message=f"Risk/reward ratio {rr_ratio:.2f} is below minimum 1.5.",
             )
 
-        # Check 6: Position size calculation
-        max_risk_amount = system_state.total_capital * Decimal(str(MAX_RISK_PER_TRADE_PCT))
-        position_size = max_risk_amount / risk_distance
+        # Check 6: Position size — the largest that meets all three limits.
+        # Both halves of the cost are counted on the entry price, as in the backtest.
+        loss_per_unit = risk_distance + entry * ROUND_TRIP_COST
+        money_per_unit = entry * (1 + ROUND_TRIP_COST / 2)
 
-        # Check 7: Sufficient capital
-        required_capital = position_size * entry
-        if required_capital > system_state.available_capital:
+        equity = system_state.total_capital
+        position_size = min(
+            equity * Decimal(str(MAX_RISK_PER_TRADE_PCT)) / loss_per_unit,
+            equity * MAX_POSITION_FRACTION / money_per_unit,
+            system_state.available_capital / money_per_unit,
+        ).quantize(Decimal("0.00000001"), rounding=ROUND_DOWN)  # up could break a limit
+
+        # Check 7: Something left to trade with
+        if position_size <= 0:
             return RiskValidationResult(
                 approved=False,
                 rejection_reason=RejectionReason.INSUFFICIENT_CAPITAL,
                 rejection_message=(
-                    f"Required capital ${required_capital:.2f} exceeds "
-                    f"available ${system_state.available_capital:.2f}."
+                    f"Available capital ${system_state.available_capital:.2f} "
+                    f"is too little for a position."
                 ),
             )
 
         # All checks passed
         return RiskValidationResult(
             approved=True,
-            position_size=position_size.quantize(Decimal("0.00000001")),
-            risk_amount=max_risk_amount.quantize(Decimal("0.01")),
+            position_size=position_size,
+            risk_amount=(position_size * loss_per_unit).quantize(Decimal("0.01")),
         )
 
     def check_kill_switch(self, daily_pnl_pct: float) -> bool:
