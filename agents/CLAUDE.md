@@ -24,6 +24,8 @@ Sentiment may return only as a feature under `research/features/`, never as an a
 ## Risk Constants (defined here, referenced everywhere)
 ```python
 MAX_RISK_PER_TRADE_PCT = 0.01
+MAX_POSITION_FRACTION = 1/3
+ROUND_TRIP_COST = 0.013
 MAX_CONCURRENT_POSITIONS = 3
 DAILY_DRAWDOWN_KILL_SWITCH_PCT = 0.05
 SIGNAL_TIMEOUT_SECONDS = 90

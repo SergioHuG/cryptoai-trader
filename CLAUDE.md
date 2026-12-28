@@ -46,7 +46,9 @@ These values live in `agents/risk.py` as constants.
 **Never modify these without explicit human instruction. Never make them agent-configurable.**
 
 ```python
-MAX_RISK_PER_TRADE_PCT = 0.01       # 1% of total capital per trade
+MAX_RISK_PER_TRADE_PCT = 0.01       # A trade loses at most 1% of equity at its stop, costs included
+MAX_POSITION_FRACTION = 1/3         # of equity per position, entry cost included (ADR-006)
+ROUND_TRIP_COST = 0.013             # fees and slippage (ADR-061)
 MAX_CONCURRENT_POSITIONS = 3         # Maximum open positions at once
 DAILY_DRAWDOWN_KILL_SWITCH_PCT = 0.05  # 5% daily loss → full system halt
 SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
