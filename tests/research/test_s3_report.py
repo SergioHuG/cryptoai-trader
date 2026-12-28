@@ -8,7 +8,6 @@ fails each test on its own instead of breaking collection.
 """
 import dataclasses
 import math
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -31,7 +30,8 @@ def _temporary_ledger(tmp_path, monkeypatch):
 
 
 BTC, ETH = "BTC/USD", "ETH/USD"
-NAMES = ["S1", "S2", "EMA"]
+NAMES = ["S1", "S2", "S3", "EMA"]
+STRATEGIES = NAMES[:-1]
 
 
 # -- Harness --------------------------------------------------------------------
@@ -77,10 +77,10 @@ def _run(asset, name, events, seed=0, share=0.5, runner=run_cpcv, **changed):
     )
 
 
-def _six_runs():
-    """BTC's two strategies pass every gate, ETH's two fail."""
+def _eight_runs():
+    """BTC's three strategies pass every gate, ETH's three fail."""
     events = {BTC: _events(seed=1, drift=0.05), ETH: _events(seed=2, drift=0.02)}
-    shares = {"S1": 0.8, "S2": 0.8, "EMA": 0.1}
+    shares = {"S1": 0.8, "S2": 0.8, "S3": 0.8, "EMA": 0.1}
     runs = {
         asset: {
             name: _run(asset, name, events[asset], seed=seed, share=share)
@@ -149,6 +149,7 @@ def test_missing_run_raises(monkeypatch):
     module = _module()
     events = _events()
     _run(BTC, "S1", events)
+    _run(BTC, "S3", events)
     _run(BTC, "EMA", events)
     with pytest.raises(ValueError, match="S2 on BTC/USD"):
         module.load_runs(BTC)
@@ -240,37 +241,12 @@ def test_buy_and_hold_pays_one_round_trip():
     assert got == pytest.approx(0.487, abs=1e-12)
 
 
-def test_checkpoint_follows_adr_063():
-    module = _module()
-    assert module.CHECKPOINT_PSR == 0.80
-
-    def text(*trials):
-        return module.checkpoint({
-            f"trial-{i}": SimpleNamespace(psr=psr, gates=SimpleNamespace(verdict=verdict))
-            for i, (psr, verdict) in enumerate(trials, start=1)
-        })
-
-    stop = text((0.7999, "fail"), (0.1, "fail"))
-    assert stop.startswith("STOP")
-    assert "trial-" not in stop
-
-    go_on = text((0.80, "fail"), (0.1, "fail"), (0.9, "provisional_pass"))
-    assert go_on.startswith("CONTINUE")
-    assert "trial-1, trial-3" in go_on
-    assert "trial-2" not in go_on
-
-    passed = text((0.85, "fail"), (0.96, "pass"))
-    assert passed.startswith("PASS")
-    assert "trial-2" in passed.split(".")[0]
-    assert "trial-1" not in passed
-
-
 # -- The command ----------------------------------------------------------------
 
 
 def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
     module = _module()
-    events, runs = _six_runs()
+    events, runs = _eight_runs()
     store, closes = _saved_bars(tmp_path, monkeypatch, events)
     module.main(["--bars", str(store)])
     printed = capsys.readouterr().out
@@ -280,7 +256,7 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
     for section, asset in zip(sections, (BTC, ETH), strict=True):
         gated = {
             name: evaluate_gates(runs[asset][name], BACKTEST, benchmark=runs[asset]["EMA"])
-            for name in ("S1", "S2")
+            for name in STRATEGIES
         }
         gated["EMA"] = runs[asset]["EMA"]
         assert section.startswith(f"{asset}: 100 events, 2026-01-01 to 2027-08-18\n")
@@ -307,14 +283,14 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
             "PSR against EMA": gate(lambda g: g.benchmark_psr),
             "EMA gate": gate(lambda g: g.benchmark.value),
             "PBO (report only)": gate(lambda g: g.pbo_value),
-            "trials counted": ["4", "4", "-"],
+            "trials counted": ["6", "6", "6", "-"],
             "verdict": gate(lambda g: g.verdict),
             "worst path's PSR": gate(lambda g: g.psr_min_path),
             **stat(module.trade_stats),
             **stat(module.advisory_stats),
         }
         for label, cells in expected.items():
-            assert _row(section, label, 3) == cells, label
+            assert _row(section, label, 4) == cells, label
         lines = section.splitlines()
         order = [
             next(i for i, line in enumerate(lines)
@@ -329,14 +305,14 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
             for table in years:
                 row = table.loc[year] if year in table.index else [None, None]
                 cells += [_cell(value) for value in row]
-            assert _row(section, str(year), 6) == cells
+            assert _row(section, str(year), 8) == cells
 
         close = closes[asset]
         held = close.iloc[-1] / close.iloc[0] - 1 - 0.013
         line = f"buy and hold over the same dates, net: {held:.1%}"
         assert line in section.splitlines()
 
-        for name in ("S1", "S2"):
+        for name in STRATEGIES:
             (saved,) = load_verdicts(gated[name].trial_id)
             assert dataclasses.replace(
                 saved, evaluated_at=gated[name].gates.evaluated_at
@@ -344,22 +320,22 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
         with pytest.raises(KeyError):
             load_verdicts(gated["EMA"].trial_id)
         verdict = "pass" if asset == BTC else "fail"
-        assert expected["verdict"] == [verdict, verdict, "-"]
+        assert expected["verdict"] == [verdict, verdict, verdict, "-"]
 
-    assert len(load_ledger(engine.DEFAULT_LEDGER_PATH)) == 6
+    assert len(load_ledger(engine.DEFAULT_LEDGER_PATH)) == 8
     warning, decision = printed.splitlines()[-2:]
     assert warning == (
         "Drawdown and years under water assume the whole account on every trade, "
         "one after another."
     )
-    assert decision.startswith("Checkpoint: PASS")
+    assert decision.startswith("Decision: PASS")
     named = decision.split(".")[0]
-    assert "S1 on BTC/USD" in named and "S2 on BTC/USD" in named
+    assert all(f"{name} on BTC/USD" in named for name in STRATEGIES)
     assert ETH not in named
 
 
 def test_other_bars_than_the_runs_raise(tmp_path, monkeypatch, capsys):
-    events, runs = _six_runs()
+    events, runs = _eight_runs()
     events[ETH] = EventSet(*(part.iloc[:-1] for part in events[ETH]))
     store, _ = _saved_bars(tmp_path, monkeypatch, events)
     with pytest.raises(ValueError, match="ETH/USD"):
