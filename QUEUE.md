@@ -25,7 +25,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-23 | `research/s3_run.py` (S3 runner; ADR-062, ADR-063, ADR-066) | `docs/agent/specs/task-23.md` | DONE |
 | task-24 | `research/s3_report.py` (S3 report; ADR-039, ADR-061, ADR-063) | `docs/agent/specs/task-24.md` | DONE |
 | task-25 | `research/features/regime_features.py` (entropy and SADF; ADR-067) | `docs/agent/specs/task-25.md` | DONE |
-| task-26 | `research/models/filtered.py` (strategy 4's two-model wrapper; ADR-068) | `docs/agent/specs/task-26.md` | SPEC READY |
+| task-26 | `research/models/filtered.py` (strategy 4's two-model wrapper; ADR-068) | `docs/agent/specs/task-26.md` | DONE |
 
 ## Status values
 
