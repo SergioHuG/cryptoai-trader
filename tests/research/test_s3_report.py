@@ -30,7 +30,7 @@ def _temporary_ledger(tmp_path, monkeypatch):
 
 
 BTC, ETH = "BTC/USD", "ETH/USD"
-NAMES = ["S1", "S2", "S3", "EMA"]
+NAMES = ["S1", "S2", "S3", "S4", "EMA"]
 STRATEGIES = NAMES[:-1]
 
 
@@ -77,10 +77,10 @@ def _run(asset, name, events, seed=0, share=0.5, runner=run_cpcv, **changed):
     )
 
 
-def _eight_runs():
-    """BTC's three strategies pass every gate, ETH's three fail."""
-    events = {BTC: _events(seed=1, drift=0.05), ETH: _events(seed=2, drift=0.02)}
-    shares = {"S1": 0.8, "S2": 0.8, "S3": 0.8, "EMA": 0.1}
+def _ten_runs():
+    """BTC's four strategies pass every gate, ETH's four fail."""
+    events = {BTC: _events(seed=1, drift=0.08), ETH: _events(seed=2, drift=0.02)}
+    shares = {"S1": 0.8, "S2": 0.8, "S3": 0.8, "S4": 0.8, "EMA": 0.1}
     runs = {
         asset: {
             name: _run(asset, name, events[asset], seed=seed, share=share)
@@ -150,6 +150,7 @@ def test_missing_run_raises(monkeypatch):
     events = _events()
     _run(BTC, "S1", events)
     _run(BTC, "S3", events)
+    _run(BTC, "S4", events)
     _run(BTC, "EMA", events)
     with pytest.raises(ValueError, match="S2 on BTC/USD"):
         module.load_runs(BTC)
@@ -246,7 +247,7 @@ def test_buy_and_hold_pays_one_round_trip():
 
 def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
     module = _module()
-    events, runs = _eight_runs()
+    events, runs = _ten_runs()
     store, closes = _saved_bars(tmp_path, monkeypatch, events)
     module.main(["--bars", str(store)])
     printed = capsys.readouterr().out
@@ -283,14 +284,14 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
             "PSR against EMA": gate(lambda g: g.benchmark_psr),
             "EMA gate": gate(lambda g: g.benchmark.value),
             "PBO (report only)": gate(lambda g: g.pbo_value),
-            "trials counted": ["6", "6", "6", "-"],
+            "trials counted": ["8", "8", "8", "8", "-"],
             "verdict": gate(lambda g: g.verdict),
             "worst path's PSR": gate(lambda g: g.psr_min_path),
             **stat(module.trade_stats),
             **stat(module.advisory_stats),
         }
         for label, cells in expected.items():
-            assert _row(section, label, 4) == cells, label
+            assert _row(section, label, 5) == cells, label
         lines = section.splitlines()
         order = [
             next(i for i, line in enumerate(lines)
@@ -305,7 +306,7 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
             for table in years:
                 row = table.loc[year] if year in table.index else [None, None]
                 cells += [_cell(value) for value in row]
-            assert _row(section, str(year), 8) == cells
+            assert _row(section, str(year), 10) == cells
 
         close = closes[asset]
         held = close.iloc[-1] / close.iloc[0] - 1 - 0.013
@@ -320,9 +321,9 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
         with pytest.raises(KeyError):
             load_verdicts(gated["EMA"].trial_id)
         verdict = "pass" if asset == BTC else "fail"
-        assert expected["verdict"] == [verdict, verdict, verdict, "-"]
+        assert expected["verdict"] == [verdict, verdict, verdict, verdict, "-"]
 
-    assert len(load_ledger(engine.DEFAULT_LEDGER_PATH)) == 8
+    assert len(load_ledger(engine.DEFAULT_LEDGER_PATH)) == 10
     warning, decision = printed.splitlines()[-2:]
     assert warning == (
         "Drawdown and years under water assume the whole account on every trade, "
@@ -335,7 +336,7 @@ def test_report_prints_and_saves_every_verdict(tmp_path, monkeypatch, capsys):
 
 
 def test_other_bars_than_the_runs_raise(tmp_path, monkeypatch, capsys):
-    events, runs = _eight_runs()
+    events, runs = _ten_runs()
     events[ETH] = EventSet(*(part.iloc[:-1] for part in events[ETH]))
     store, _ = _saved_bars(tmp_path, monkeypatch, events)
     with pytest.raises(ValueError, match="ETH/USD"):

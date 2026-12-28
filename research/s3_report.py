@@ -1,15 +1,15 @@
-"""Gates the saved S3 runs and says what follows strategy 3 (ADR-068).
+"""Gates the saved S3 runs and says how S3 ends (ADR-063, ADR-068).
 
     python -m research.s3_report --bars <store>
 
-It needs all eight runs that ``python -m research.s3_run run`` registers: S1, S2,
-S3 and the EMA benchmark on BTC and ETH. It trains nothing and registers nothing, but it
+It needs all ten runs that ``python -m research.s3_run run`` registers: S1 to S4
+and the EMA benchmark on BTC and ETH. It trains nothing and registers nothing, but it
 saves a dated verdict for each strategy run every time it runs (ADR-055).
 
 This is the first place where any S3 score is shown. Verdicts count only at the
 checkpoint and at the end (ADR-063). The checkpoint after S2 is done, and it said
-to go on. After S3, either a strategy passed and S3 moves on to its last checks,
-or strategy 4 filters the best strategy of each asset (ADR-068).
+to go on. With S4 run, all 8 trials are used, and this is the end of S3: either a
+strategy passed and moves on to the last checks, or S3 stops.
 """
 from __future__ import annotations
 
@@ -38,7 +38,6 @@ __all__ = [
     "advisory_stats",
     "by_year",
     "buy_and_hold",
-    "base_strategy",
     "decision",
     "main",
 ]
@@ -48,8 +47,8 @@ _YEAR = pd.Timedelta(days=365.25)
 
 
 def load_runs(asset: str) -> dict[str, BacktestResult]:
-    """Return the newest saved CPCV run of S1, S2, S3 and EMA on ``asset``, made
-    with today's settings.
+    """Return the newest saved CPCV run of S1 to S4 and EMA on ``asset``, made with
+    today's settings.
 
     Raises
     ------
@@ -136,19 +135,11 @@ def buy_and_hold(close: pd.Series, start: pd.Timestamp, end: pd.Timestamp) -> fl
     return float(close[end] / close[start] - 1 - BACKTEST.round_trip_cost)
 
 
-def base_strategy(runs: dict[str, BacktestResult]) -> str:
-    """The strategy that strategy 4 filters on one asset: the one with the highest
-    PSR, never the benchmark. On an exact tie, the one with fewer features
-    (ADR-068)."""
-    # max keeps the first of equals, and STRATEGIES goes from fewer to more.
-    return max(STRATEGIES, key=lambda name: runs[name].psr)
-
-
 def decision(gated: dict[str, dict[str, BacktestResult]]) -> str:
-    """What follows strategy 3, from the gated results by asset and name
-    (ADR-068).
+    """How S3 ends, from the gated results by asset and name (ADR-063).
 
-    Only an exact ``pass`` passes; a provisional one does not.
+    Any of the four strategies can pass here. Only an exact ``pass`` passes; a
+    provisional one does not.
     """
     passed = [
         f"{name} on {asset}"
@@ -158,14 +149,12 @@ def decision(gated: dict[str, dict[str, BacktestResult]]) -> str:
     ]
     if passed:
         return (
-            f"PASS for {', '.join(passed)}. Strategy 4 does not run (ADR-068). Next "
-            f"come the walk-forward check, the synthetic comparison and the held-back "
-            f"data."
+            f"PASS for {', '.join(passed)}. Next come the walk-forward check, the "
+            f"synthetic comparison and the held-back data."
         )
-    bases = [f"{base_strategy(runs)} on {asset}" for asset, runs in gated.items()]
     return (
-        f"STRATEGY 4 filters {' and '.join(bases)}. Write this into ADR-068 before "
-        f"strategy 4 runs."
+        "STOP. All 8 trials are used without a pass, so S3 ends. The stages after it "
+        "stay closed until a new ADR changes something real (ADR-063)."
     )
 
 

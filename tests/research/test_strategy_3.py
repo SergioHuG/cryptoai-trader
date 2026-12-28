@@ -42,12 +42,6 @@ def _runner():
     return research.s3_run
 
 
-def _report():
-    import research.s3_report
-
-    return research.s3_report
-
-
 def _bars(n=7600, seed=0):
     rng = np.random.default_rng(seed)
     dollars = rng.uniform(1, 3, n)
@@ -95,23 +89,6 @@ def _record_runs(monkeypatch):
 
     monkeypatch.setattr(_runner(), "run_cpcv", stand_in)
     return runs
-
-
-def _gated(psrs, verdicts=None):
-    """Results by asset and name; every verdict is ``fail`` unless given."""
-    verdicts = verdicts or {}
-    results = {}
-    for asset, values in psrs.items():
-        results[asset] = {
-            name: SimpleNamespace(
-                psr=psr,
-                gates=None if name == "EMA" else SimpleNamespace(
-                    verdict=verdicts.get((name, asset), "fail")
-                ),
-            )
-            for name, psr in zip(("S1", "S2", "S3", "EMA"), values, strict=True)
-        }
-    return results
 
 
 # -- The runner: events ---------------------------------------------------------
@@ -172,7 +149,7 @@ def test_run_asset_runs_the_named_strategies_only(monkeypatch):
     events, sides = _small_events()
     runs = _record_runs(monkeypatch)
 
-    results = module.run_asset(ETH, events, sides)
+    results = module.run_asset(ETH, events, sides, ["S1", "S2", "S3", "EMA"])
     assert list(results) == ["S1", "S2", "S3", "EMA"]
     assert runs == [
         *((ETH, name, "LongCutoffForest", COLUMNS[name]) for name in COLUMNS),
@@ -202,50 +179,9 @@ def test_only_limits_what_the_command_registers(monkeypatch, capsys):
 
     names = ("S1", "S2", "S3", "EMA")
     everything = [(asset, name) for asset in (BTC, ETH) for name in names]
-    assert command("run") == (everything, 10)
+    assert command("run", "--only", *names) == (everything, 10)
     assert command("run", "--only", "S3") == ([(BTC, "S3"), (ETH, "S3")], 4)
     assert command("check", "--only", "S3") == ([], 2)
     with pytest.raises(SystemExit):
-        command("run", "--only", "S4")
+        command("run", "--only", "S5")
     assert runs == []
-
-
-# -- The report -----------------------------------------------------------------
-
-
-def test_base_strategy_follows_adr_068():
-    cases = [
-        ((0.2, 0.3, 0.1, 0.9), "S2"),
-        ((0.1, 0.2, 0.3, 0.9), "S3"),
-        ((0.3, 0.3, 0.3, 0.9), "S1"),
-        ((0.1, 0.3, 0.3, 0.9), "S2"),
-        ((0.3, 0.3, 0.3 + 1e-12, 0.9), "S3"),
-    ]
-    for psrs, expected in cases:
-        assert _report().base_strategy(_gated({BTC: psrs})[BTC]) == expected
-
-
-def test_decision_after_strategy_3():
-    decision = _report().decision
-    psrs = {BTC: (0.9, 0.5, 0.4, 0.99), ETH: (0.1, 0.2, 0.96, 0.99)}
-
-    text = decision(_gated(psrs, {("S3", ETH): "provisional_pass"}))
-    assert text.startswith("STRATEGY 4")
-    assert "S1 on BTC/USD and S3 on ETH/USD" in text
-    assert "ADR-068" in text
-
-    low = {BTC: (0.2, 0.1, 0.1, 0.9), ETH: (0.0, 0.1, 0.05, 0.9)}
-    text = decision(_gated(low))
-    assert text.startswith("STRATEGY 4")
-    assert "S1 on BTC/USD and S2 on ETH/USD" in text
-
-    text = decision(_gated(psrs, {("S3", ETH): "pass"}))
-    assert text.startswith("PASS")
-    named = text.split(".")[0]
-    assert "S3 on ETH/USD" in named
-    assert BTC not in text
-    assert "S1" not in text and "S2" not in text
-
-    text = decision(_gated(psrs, {("S3", BTC): "pass", ("S2", ETH): "pass"}))
-    assert text.startswith("PASS")
-    assert "S3 on BTC/USD, S2 on ETH/USD" in text.split(".")[0]

@@ -3,7 +3,7 @@
     python -m research.s3_run check --bars <store> --trades <folder>
     python -m research.s3_run run   --bars <store> --trades <folder>
 
-Add ``--only S3`` to run some of S1, S2, S3 and EMA instead of all four.
+Add ``--only S4`` to run some of S1, S2, S3, S4 and EMA instead of all five.
 Preparing takes about four times as long unless ``OPENBLAS_NUM_THREADS=1`` is set
 in the environment, because of SADF (ADR-067).
 
@@ -13,7 +13,9 @@ Sergio runs it, never an agent.
 
 Every setting is fixed here in writing before any run (ADR-062 to ADR-066). They
 are not arguments: any changed setting is a new trial. The strategies are S1
-(price), S2 (S1 plus order flow) and S3 (S2 plus entropy and SADF).
+(price), S2 (S1 plus order flow), S3 (S2 plus entropy and SADF) and S4. In S4 a
+second model, which sees all ten features, filters the trades of S1 on BTC and of
+S2 on ETH (ADR-068).
 """
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ from research.features.bar_features import (
 from research.features.regime_features import REGIME_FEATURES, build_regime_features
 from research.labels.config import LabelConfig
 from research.labels.pipeline import build_triple_barrier_labels
+from research.models.filtered import FilteredForest
 from research.models.forest import LongCutoffForest
 from research.weights.config import WeightConfig
 from research.weights.pipeline import build_sample_weights
@@ -83,9 +86,16 @@ STRATEGIES = {
     "S1": PRICE_FEATURES,
     "S2": PRICE_FEATURES + FLOW_FEATURES,
     "S3": PRICE_FEATURES + FLOW_FEATURES + REGIME_FEATURES,     # ADR-067
+    "S4": PRICE_FEATURES + FLOW_FEATURES + REGIME_FEATURES,     # ADR-068
 }
 
 _MODEL = LongCutoffForest()                                     # ADR-065
+
+# S4 filters the strategy that did best on each asset (ADR-068, 2026-12-28).
+_FILTER = "S4"
+_BASES = {"BTC/USD": "S1", "ETH/USD": "S2"}
+_FILTERED = {asset: FilteredForest(STRATEGIES[base]) for asset, base in _BASES.items()}
+
 _BENCHMARK = "EMA"
 _NAMES = (*STRATEGIES, _BENCHMARK)
 
@@ -180,7 +190,8 @@ def strategy_id(name: str) -> str:
     """A JSON text naming everything that makes ``name`` a trial of its own.
 
     The engine's default would miss a change in labels, weights or model settings
-    (ADR-054, ADR-062, ADR-065).
+    (ADR-054, ADR-062, ADR-065). S4's text names the models of both assets,
+    because its base differs between them (ADR-068).
     """
     parts = {
         "name": name,
@@ -192,16 +203,24 @@ def strategy_id(name: str) -> str:
     }
     if name in STRATEGIES:
         parts["features"] = STRATEGIES[name]
-        parts["model"] = {type(_MODEL).__name__: _MODEL.get_params()}
+        if name == _FILTER:
+            parts["model"] = {asset: _settings(m) for asset, m in _FILTERED.items()}
+        else:
+            parts["model"] = _settings(_MODEL)
         parts["weights"] = WEIGHTS.config_hash()
     return json.dumps(parts)
+
+
+def _settings(model) -> dict:
+    return {type(model).__name__: model.get_params()}
 
 
 def run_asset(
     asset: str, events: EventSet, sides: pd.Series, names=_NAMES
 ) -> dict[str, BacktestResult]:
     """Run the strategies in ``names`` on one asset, in that order; return the
-    results by name. The default is S1, S2, S3 and the EMA benchmark.
+    results by name. The default is S1 to S4 and the EMA benchmark. S4 uses the
+    asset's own filtered model.
 
     EVERY CALL REGISTERS REAL TRIALS in the tracked ledger. Running the same thing
     again adds a record but not a trial (ADR-054). A strategy that fails because
@@ -213,7 +232,8 @@ def run_asset(
         if name == _BENCHMARK:
             estimator, X = EmaBenchmark(), sides.to_frame()
         else:
-            estimator, X = _MODEL, events.features[STRATEGIES[name]]
+            estimator = _FILTERED[asset] if name == _FILTER else _MODEL
+            X = events.features[STRATEGIES[name]]
         results[name] = run_cpcv(
             estimator,
             X,
