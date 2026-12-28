@@ -35,6 +35,7 @@ def _temporary_ledger(tmp_path, monkeypatch):
 
 PRICE = ["ffd_price", "trend_1d", "trend_5d", "trend_20d", "vol_change"]
 FLOW = ["flow_1d", "flow_5d", "vpin"]
+REGIME = ["entropy", "sadf"]
 
 
 # -- Harness --------------------------------------------------------------------
@@ -111,7 +112,9 @@ def test_settings_are_the_approved_ones():
     assert module.LABELS.config_hash() == "0a51f21ac935"
     assert module.WEIGHTS.config_hash() == "4e70a2dcce61"
     assert module.BACKTEST.config_hash() == "5bdad1c2ab5a"
-    assert module.STRATEGIES == {"S1": PRICE, "S2": PRICE + FLOW}
+    assert module.STRATEGIES == {
+        "S1": PRICE, "S2": PRICE + FLOW, "S3": PRICE + FLOW + REGIME
+    }
     assert module._MODEL.get_params() == LongCutoffForest().get_params()
     assert module._TRADES_START == _utc("2019-08-01")
     assert module._START == _utc("2020-01-01")
@@ -170,6 +173,7 @@ def test_events_outside_the_window_or_in_the_crash_are_left_out(monkeypatch):
         module, "build_triple_barrier_labels", lambda close, config: labels
     )
     monkeypatch.setattr(module, "build_features", lambda bars: features)
+    monkeypatch.setattr(module, "build_regime_features", lambda close: features[[]])
 
     events = module.prepare_events(bars)
     kept = starts[[1, 2, 5, 6]]
@@ -202,7 +206,9 @@ def test_nothing_after_the_window_is_used(monkeypatch):
     assert len(events.t1) > 60
     assert events.t1.max() < module._END
     pd.testing.assert_frame_equal(
-        events.features, build_features(cut).loc[events.t1.index], check_names=False
+        events.features[PRICE + FLOW],
+        build_features(cut).loc[events.t1.index],
+        check_names=False,
     )
 
 
@@ -288,7 +294,7 @@ def test_engine_gets_returns_before_costs(monkeypatch):
         return f"result {len(calls)}"
 
     monkeypatch.setattr(module, "run_cpcv", stand_in)
-    results = module.run_asset("ETH/USD", events, sides)
+    results = module.run_asset("ETH/USD", events, sides, ["S1", "S2", "EMA"])
     assert results == {"S1": "result 1", "S2": "result 2", "EMA": "result 3"}
     assert list(results) == ["S1", "S2", "EMA"]
 
@@ -350,7 +356,7 @@ def test_check_saves_nothing_and_run_saves_six_trials(tmp_path, monkeypatch, cap
     assert not ledger.exists()
     assert not (ledger.parent / "backtest.h5").exists()
 
-    module.main(["run", *paths])
+    module.main(["run", "--only", "S1", "S2", "EMA", *paths])
     printed = capsys.readouterr().out.splitlines()
     records = load_ledger(ledger)
     assert all(record.mode == "cpcv" for record in records)
