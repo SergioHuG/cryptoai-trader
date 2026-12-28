@@ -6,7 +6,6 @@ omit =
     api/main.py
     agents/sentiment.py
     agents/fundamental.py
-    execution/paper.py
     execution/live.py
     dashboard/*
     data/feeds.py
