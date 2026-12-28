@@ -5,7 +5,7 @@ Wires KrakenClient → TechnicalAnalyst → RiskGate into a single pipeline.
 This is the central orchestrator for signal generation.
 
 Flow per symbol:
-  1. Fetch latest candles from Kraken
+  1. Fetch latest candles from Kraken and keep the closed ones (ADR-050)
   2. Run technical analysis → TechnicalSignal | None
   3. If signal exists, validate through RiskGate
   4. Return CoordinatorResult with full audit trail
@@ -16,7 +16,9 @@ Usage:
     approved = [r for r in results if r.risk_approved]
 """
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from data.kraken import KrakenClient, SUPPORTED_SYMBOLS, DEFAULT_TIMEFRAME
@@ -25,9 +27,22 @@ from agents.risk import RiskGate, RiskValidationResult, SystemState, risk_gate
 
 logger = logging.getLogger(__name__)
 
-# Candles fetched per evaluation — enough for all indicators + buffer
-# MIN_CANDLES=35, we fetch 100 to give indicators warm-up room
+# Closed candles the rule gets per evaluation — enough for all indicators + buffer
+# MIN_CANDLES=35, we use 100 to give indicators warm-up room
+# One more is requested, because Kraken's newest candle is still open
 CANDLES_TO_FETCH = 100
+
+# How long a candle of each supported timeframe stays open
+_CANDLE_LENGTHS = {
+    "15m": timedelta(minutes=15),
+    "1h": timedelta(hours=1),
+    "4h": timedelta(hours=4),
+    "1d": timedelta(days=1),
+}
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 # ── Output model ──────────────────────────────────────────────────────────────
@@ -77,6 +92,7 @@ class SignalCoordinator:
         risk: RiskGate | None = None,
         timeframe: str = DEFAULT_TIMEFRAME,
         candles_to_fetch: int = CANDLES_TO_FETCH,
+        clock: Callable[[], datetime] = _utc_now,
     ):
         self._client = client or KrakenClient()
         self._analyst = analyst or TechnicalAnalyst()
@@ -84,6 +100,7 @@ class SignalCoordinator:
         self._system_state = system_state
         self._timeframe = timeframe
         self._candles_to_fetch = candles_to_fetch
+        self._clock = clock
 
     def evaluate_symbol(self, symbol: str) -> CoordinatorResult:
         """
@@ -91,16 +108,28 @@ class SignalCoordinator:
 
         Returns a CoordinatorResult with the full audit trail regardless
         of outcome — no signal, rejected, or approved.
+
+        The rule sees closed candles only. Two calls within the same candle
+        therefore return the same signal: the caller has to act on each
+        candle once.
         """
         base = dict(symbol=symbol, timeframe=self._timeframe)
 
-        # ── Step 1: Fetch candles ─────────────────────────────────────────────
+        # ── Step 1: Fetch candles, keep the closed ones ───────────────────────
         try:
-            candles = self._client.fetch_candles(
+            # Read before the request: a candle that closes while it runs may
+            # come back unfinished
+            now = self._clock()
+            fetched = self._client.fetch_candles(
                 symbol=symbol,
                 timeframe=self._timeframe,
-                limit=self._candles_to_fetch,
+                limit=self._candles_to_fetch + 1,
             )
+            # Decided by time, not position: right after a close, the last
+            # candle in the answer may already be a closed one
+            length = _CANDLE_LENGTHS[self._timeframe]
+            closed = [c for c in fetched if c.timestamp + length <= now]
+            candles = closed[-self._candles_to_fetch:]
         except Exception as e:
             logger.error("Failed to fetch candles for %s: %s", symbol, e)
             return CoordinatorResult(
