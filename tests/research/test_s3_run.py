@@ -113,7 +113,8 @@ def test_settings_are_the_approved_ones():
     assert module.WEIGHTS.config_hash() == "4e70a2dcce61"
     assert module.BACKTEST.config_hash() == "5bdad1c2ab5a"
     assert module.STRATEGIES == {
-        "S1": PRICE, "S2": PRICE + FLOW, "S3": PRICE + FLOW + REGIME
+        "S1": PRICE, "S2": PRICE + FLOW, "S3": PRICE + FLOW + REGIME,
+        "S4": PRICE + FLOW + REGIME,
     }
     assert module._MODEL.get_params() == LongCutoffForest().get_params()
     assert module._TRADES_START == _utc("2019-08-01")
