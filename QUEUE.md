@@ -32,3 +32,4 @@ One task in flight globally at any time (PROTOCOL.md §9).
 - `IN FLIGHT` — agent run active
 - `BLOCKED` — open `*.BLOCKED.md` on the task branch; branch frozen
 - `DONE` — merged to the integration branch
+| task-25 | `research/features/regime_features.py` (entropy and SADF; ADR-067) | `docs/agent/specs/task-25.md` | SPEC READY |
