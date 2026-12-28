@@ -28,7 +28,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-26 | `research/models/filtered.py` (strategy 4's two-model wrapper; ADR-068) | `docs/agent/specs/task-26.md` | DONE |
 | task-27 | `research/s3_run.py` (strategy 3 in runner and report; ADR-067, ADR-068) | `docs/agent/specs/task-27.md` | DONE |
 | task-28 | `research/s3_run.py` (strategy 4 in runner and report; ADR-068) | `docs/agent/specs/task-28.md` | DONE |
-| task-29 | `agents/coordinator.py` (closed candles only; ADR-050) | `docs/agent/specs/task-29.md` | SPEC READY |
+| task-29 | `agents/coordinator.py` (closed candles only; ADR-050) | `docs/agent/specs/task-29.md` | DONE |
 
 ## Status values
 
