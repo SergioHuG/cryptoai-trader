@@ -233,25 +233,30 @@ class TestRiskReward:
 
 class TestPositionSizing:
     def test_position_size_respects_one_percent_rule(self, risk_gate, valid_long_signal, healthy_state):
-        """With $10,000 capital and $500 risk distance, position should be 0.2 BTC."""
-        result = risk_gate.validate(valid_long_signal, healthy_state)
+        """With $10,000 capital and a $2,000 stop, costs included, 0.03927729 BTC."""
+        signal = {
+            **valid_long_signal,
+            "stop_loss": Decimal("40000"),
+            "take_profit": Decimal("46000"),
+        }
+        result = risk_gate.validate(signal, healthy_state)
         assert result.approved is True
-        # Max risk = $10,000 * 1% = $100
-        # Risk distance = $42,000 - $41,500 = $500
-        # Position size = $100 / $500 = 0.2 BTC
-        assert result.position_size == Decimal("0.20000000")
+        # Max loss = $10,000 * 1% = $100
+        # Loss per BTC = $2,000 to the stop + 1.3% of $42,000 = $2,546
+        # Position size = $100 / $2,546, rounded down
+        assert result.position_size == Decimal("0.03927729")
         assert result.risk_amount == Decimal("100.00")
 
     def test_rejects_insufficient_capital(self, risk_gate, healthy_state):
         signal = {
             "direction": "long",
             "entry_price": Decimal("42000"),
-            "stop_loss": Decimal("41999"),   # $1 risk distance → huge position size
+            "stop_loss": Decimal("41999"),   # $1 risk distance
             "take_profit": Decimal("42002"), # 1:2 R/R
         }
         state = SystemState(
             total_capital=Decimal("10000"),
-            available_capital=Decimal("100"),  # Very low available capital
+            available_capital=Decimal("0"),  # Nothing left to trade with
             open_positions=0,
             daily_pnl_pct=0.0,
         )
@@ -269,8 +274,9 @@ class TestShortSignals:
 
     def test_position_size_correct_for_short(self, risk_gate, valid_short_signal, healthy_state):
         result = risk_gate.validate(valid_short_signal, healthy_state)
-        # Max risk = $10,000 * 1% = $100
-        # Risk distance = |$2,200 - $2,300| = $100
-        # Position size = $100 / $100 = 1.0 ETH
+        # Max loss = $10,000 * 1% = $100
+        # Loss per ETH = $100 to the stop + 1.3% of $2,200 = $128.60
+        # Position size = $100 / $128.60, rounded down
         assert result.approved is True
+        assert result.position_size == Decimal("0.77760497")
         assert result.risk_amount == Decimal("100.00")
