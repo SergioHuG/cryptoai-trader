@@ -3,12 +3,17 @@
     python -m research.s3_run check --bars <store> --trades <folder>
     python -m research.s3_run run   --bars <store> --trades <folder>
 
+Add ``--only S3`` to run some of S1, S2, S3 and EMA instead of all four.
+Preparing takes about four times as long unless ``OPENBLAS_NUM_THREADS=1`` is set
+in the environment, because of SADF (ADR-067).
+
 ``check`` prepares the events and the benchmark of both assets and stops there.
 ``run`` does the same and then REGISTERS REAL TRIALS in the tracked ledger. Only
 Sergio runs it, never an agent.
 
 Every setting is fixed here in writing before any run (ADR-062 to ADR-066). They
-are not arguments: any changed setting is a new trial.
+are not arguments: any changed setting is a new trial. The strategies are S1
+(price), S2 (S1 plus order flow) and S3 (S2 plus entropy and SADF).
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ from research.features.bar_features import (
     PRICE_FEATURES,
     build_features,
 )
+from research.features.regime_features import REGIME_FEATURES, build_regime_features
 from research.labels.config import LabelConfig
 from research.labels.pipeline import build_triple_barrier_labels
 from research.models.forest import LongCutoffForest
@@ -73,10 +79,15 @@ BACKTEST = BacktestConfig(                                      # ADR-066
     round_trip_cost=0.013,
     allow_short=False,
 )
-STRATEGIES = {"S1": PRICE_FEATURES, "S2": PRICE_FEATURES + FLOW_FEATURES}
+STRATEGIES = {
+    "S1": PRICE_FEATURES,
+    "S2": PRICE_FEATURES + FLOW_FEATURES,
+    "S3": PRICE_FEATURES + FLOW_FEATURES + REGIME_FEATURES,     # ADR-067
+}
 
 _MODEL = LongCutoffForest()                                     # ADR-065
 _BENCHMARK = "EMA"
+_NAMES = (*STRATEGIES, _BENCHMARK)
 
 _TRADES_START = pd.Timestamp("2019-08-01", tz="UTC")
 _START = pd.Timestamp("2020-01-01", tz="UTC")
@@ -94,7 +105,7 @@ _SKLEARN = "1.9.0"
 class EventSet(NamedTuple):
     """Five parts on the same index, the events' start times."""
 
-    features: pd.DataFrame       # all eight features
+    features: pd.DataFrame       # all ten features
     up: pd.Series                # 1 if the label is up, else 0
     returns: pd.Series           # event returns BEFORE costs
     t1: pd.Series                # end of each event
@@ -141,7 +152,8 @@ def prepare_events(bars: pd.DataFrame) -> EventSet:
     in_crash = (start >= _CRASH_START) & (start < _CRASH_END)
     labels = labels[(start >= _START) & ~in_crash]
 
-    features = build_features(bars).loc[labels.index]
+    features = pd.concat([build_features(bars), build_regime_features(close)], axis=1)
+    features = features.loc[labels.index]
     if features.isna().any(axis=None):
         raise ValueError(
             f"prepare_events: features are still warming up at "
@@ -186,21 +198,23 @@ def strategy_id(name: str) -> str:
 
 
 def run_asset(
-    asset: str, events: EventSet, sides: pd.Series
+    asset: str, events: EventSet, sides: pd.Series, names=_NAMES
 ) -> dict[str, BacktestResult]:
-    """Run S1, S2 and the EMA benchmark on one asset; return the results by name.
+    """Run the strategies in ``names`` on one asset, in that order; return the
+    results by name. The default is S1, S2, S3 and the EMA benchmark.
 
     EVERY CALL REGISTERS REAL TRIALS in the tracked ledger. Running the same thing
     again adds a record but not a trial (ADR-054). A strategy that fails because
     it never trades leaves no record, yet it still uses a trial and must be noted
     by hand (ADR-063).
     """
-    inputs = {
-        name: (_MODEL, events.features[columns]) for name, columns in STRATEGIES.items()
-    }
-    inputs[_BENCHMARK] = (EmaBenchmark(), sides.to_frame())
-    return {
-        name: run_cpcv(
+    results = {}
+    for name in names:
+        if name == _BENCHMARK:
+            estimator, X = EmaBenchmark(), sides.to_frame()
+        else:
+            estimator, X = _MODEL, events.features[STRATEGIES[name]]
+        results[name] = run_cpcv(
             estimator,
             X,
             events.up,
@@ -212,8 +226,7 @@ def run_asset(
             is_benchmark=name == _BENCHMARK,
             asset=asset,
         )
-        for name, (estimator, X) in inputs.items()
-    }
+    return results
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -232,6 +245,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument(
         "--trades", type=Path, required=True, help="the folder with Kraken's files"
     )
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        choices=_NAMES,
+        default=_NAMES,
+        help="what to run (default: all of them)",
+    )
     args = parser.parse_args(argv)
     check_versions()
 
@@ -245,7 +265,7 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     for asset, (events, sides) in prepared.items():
-        for name, result in run_asset(asset, events, sides).items():
+        for name, result in run_asset(asset, events, sides, args.only).items():
             print(f"{asset} {name}: trial {result.trial_id}")
 
 

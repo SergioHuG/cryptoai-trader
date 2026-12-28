@@ -1,13 +1,15 @@
-"""Gates the saved S3 runs and says what the checkpoint decides (ADR-063).
+"""Gates the saved S3 runs and says what follows strategy 3 (ADR-068).
 
     python -m research.s3_report --bars <store>
 
-It needs all six runs that ``python -m research.s3_run run`` registers: S1, S2 and
-the EMA benchmark on BTC and ETH. It trains nothing and registers nothing, but it
+It needs all eight runs that ``python -m research.s3_run run`` registers: S1, S2,
+S3 and the EMA benchmark on BTC and ETH. It trains nothing and registers nothing, but it
 saves a dated verdict for each strategy run every time it runs (ADR-055).
 
 This is the first place where any S3 score is shown. Verdicts count only at the
-checkpoint and at the end (ADR-063).
+checkpoint and at the end (ADR-063). The checkpoint after S2 is done, and it said
+to go on. After S3, either a strategy passed and S3 moves on to its last checks,
+or strategy 4 filters the best strategy of each asset (ADR-068).
 """
 from __future__ import annotations
 
@@ -31,25 +33,23 @@ from data.dollar_bars import load_bars
 from research.s3_run import ASSETS, BACKTEST, STRATEGIES, prepare_events, strategy_id
 
 __all__ = [
-    "CHECKPOINT_PSR",
     "load_runs",
     "trade_stats",
     "advisory_stats",
     "by_year",
     "buy_and_hold",
-    "checkpoint",
+    "base_strategy",
+    "decision",
     "main",
 ]
-
-CHECKPOINT_PSR = 0.80     # enough to go on with S3 (ADR-063)
 
 _BENCHMARK = "EMA"
 _YEAR = pd.Timedelta(days=365.25)
 
 
 def load_runs(asset: str) -> dict[str, BacktestResult]:
-    """Return the newest saved CPCV run of S1, S2 and EMA on ``asset``, made with
-    today's settings.
+    """Return the newest saved CPCV run of S1, S2, S3 and EMA on ``asset``, made
+    with today's settings.
 
     Raises
     ------
@@ -136,24 +136,37 @@ def buy_and_hold(close: pd.Series, start: pd.Timestamp, end: pd.Timestamp) -> fl
     return float(close[end] / close[start] - 1 - BACKTEST.round_trip_cost)
 
 
-def checkpoint(gated: dict[str, BacktestResult]) -> str:
-    """What ADR-063's checkpoint decides from the gated results, by trial name.
+def base_strategy(runs: dict[str, BacktestResult]) -> str:
+    """The strategy that strategy 4 filters on one asset: the one with the highest
+    PSR, never the benchmark. On an exact tie, the one with fewer features
+    (ADR-068)."""
+    # max keeps the first of equals, and STRATEGIES goes from fewer to more.
+    return max(STRATEGIES, key=lambda name: runs[name].psr)
+
+
+def decision(gated: dict[str, dict[str, BacktestResult]]) -> str:
+    """What follows strategy 3, from the gated results by asset and name
+    (ADR-068).
 
     Only an exact ``pass`` passes; a provisional one does not.
     """
-    passed = [name for name, r in gated.items() if r.gates.verdict == "pass"]
+    passed = [
+        f"{name} on {asset}"
+        for asset, runs in gated.items()
+        for name in STRATEGIES
+        if runs[name].gates.verdict == "pass"
+    ]
     if passed:
         return (
-            f"PASS for {', '.join(passed)}. Next come the walk-forward check and the "
-            f"synthetic comparison (ADR-039)."
+            f"PASS for {', '.join(passed)}. Strategy 4 does not run (ADR-068). Next "
+            f"come the walk-forward check, the synthetic comparison and the held-back "
+            f"data."
         )
-    close = [name for name, r in gated.items() if r.psr >= CHECKPOINT_PSR]
-    if close:
-        return (
-            f"CONTINUE with strategies 3 and 4 (ADR-063). A PSR of at least "
-            f"{CHECKPOINT_PSR:.2f}: {', '.join(close)}."
-        )
-    return f"STOP. No PSR reached {CHECKPOINT_PSR:.2f}, so S3 ends (ADR-063)."
+    bases = [f"{base_strategy(runs)} on {asset}" for asset, runs in gated.items()]
+    return (
+        f"STRATEGY 4 filters {' and '.join(bases)}. Write this into ADR-068 before "
+        f"strategy 4 runs."
+    )
 
 
 def _column(result: BacktestResult) -> dict:
@@ -234,19 +247,20 @@ def main(argv: list[str] | None = None) -> None:
             runs[name] = evaluate_gates(
                 runs[name], BACKTEST, benchmark=runs[_BENCHMARK]
             )
-            gated[f"{name} on {asset}"] = runs[name]
+        gated[asset] = runs
         sections.append(_section(asset, runs, events, bars["close"]))
-    decision = checkpoint(gated)
+    outcome = decision(gated)
 
-    for result in gated.values():
-        save_verdict(result)
+    for runs in gated.values():
+        for name in STRATEGIES:
+            save_verdict(runs[name])
     print("\n\n".join(sections))
     print()
     print(
         "Drawdown and years under water assume the whole account on every trade, "
         "one after another."
     )
-    print(f"Checkpoint: {decision}")
+    print(f"Decision: {outcome}")
 
 
 if __name__ == "__main__":
