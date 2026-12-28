@@ -39,7 +39,7 @@ Every trade signal is reviewed and approved by a human before execution.
 ### ADR-006 — Risk: Hardcoded Constants, Never Agent-Configurable
 - **Decision:** Risk limits are constants in `agents/risk.py`, not settings
 - **Reason:** Agents should never be able to negotiate around risk limits
-- **Constants:** 1% per trade, 3 max positions, 5% daily drawdown kill switch
+- **Constants:** 1% of equity lost per trade at most (costs included), a third of equity per position, 3 max positions, 5% daily drawdown kill switch
 
 ### ADR-007 — Validation: Backtest → Paper → Live
 - **Decision:** Three mandatory phases before real money

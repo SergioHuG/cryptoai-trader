@@ -26,7 +26,7 @@ BTC/USD, ETH/USD on Kraken Pro
 - **Time stop:** Position closed at end of trading session if neither SL nor TP hit
 
 ## Risk Parameters
-- Max risk per trade: 1% of total capital
+- Max loss per trade: 1% of equity, costs included; max position: a third of equity
 - Position size calculated from: `(capital * 0.01) / (entry - stop_loss)`
 
 ---
