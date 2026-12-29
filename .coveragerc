@@ -4,12 +4,8 @@ omit =
     scripts/*
     */migrations/*
     api/main.py
-    agents/sentiment.py
-    agents/fundamental.py
     execution/live.py
     dashboard/*
-    data/feeds.py
-    data/cache.py
     database/schemas.py
     database/session.py
     data/historical.py

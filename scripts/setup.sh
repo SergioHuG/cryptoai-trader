@@ -29,8 +29,8 @@ if [ ! -f .env ]; then
 fi
 
 # Start Docker services
-echo "🐳 Starting Docker services (PostgreSQL + Redis)..."
-docker compose up -d postgres redis
+echo "🐳 Starting Docker services (PostgreSQL)..."
+docker compose up -d postgres
 
 # Wait for services
 echo "⏳ Waiting for services to be ready..."

@@ -14,7 +14,7 @@ Gives the human full context (charts, agent reasoning, risk metrics) in the 60-9
 1. **Price chart** — 15min candles with EMA 9/21 overlaid, signal entry marked
 2. **Signal summary** — direction, entry, stop loss, take profit, R/R ratio
 3. **Risk panel** — $ at risk, % of capital, current open positions, daily P&L
-4. **Agent reasoning** — collapsible cards per agent (Technical / Sentiment / Fundamental)
+4. **Reasoning** — template text built from the signal, the sizing and the risk result, numbers always shown (ADR-049)
 5. **Countdown timer** — visible, urgent when under 30 seconds
 6. **Approve / Reject buttons** — large, clearly differentiated, require single tap
 

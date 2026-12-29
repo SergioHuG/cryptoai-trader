@@ -77,7 +77,7 @@ SIGNAL_TIMEOUT_SECONDS = 90         # Auto-cancel if no human response
 | API framework | FastAPI |
 | Exchange integration | CCXT |
 | Database | PostgreSQL (SQLAlchemy + Alembic) |
-| Cache | none (Redis retired by ADR-049; config removal pending a post-pilot PR) |
+| Cache | none (Redis retired by ADR-049) |
 | Frontend | React |
 | Notifications | Telegram Bot API |
 | Secrets (local) | `.env` via python-dotenv |

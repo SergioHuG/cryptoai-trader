@@ -11,7 +11,7 @@ The coordinator sequences data → technical signal → risk gate; it does not s
 | Technical | `technical.py` | EMA 9/21 crossover, RSI, volume filter. Role: null benchmark S3 must beat (ADR-050) |
 | Risk Gate | `risk.py` | HARDCODED limits enforcement — final gate before execution |
 
-`sentiment.py` and `fundamental.py` are retired docstring stubs (ADR-049), deleted in a post-pilot PR.
+There are no sentiment or fundamental agents (ADR-049).
 Sentiment may return only as a feature under `research/features/`, never as an agent.
 
 ## Critical Rules for This Module

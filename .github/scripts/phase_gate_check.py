@@ -28,6 +28,12 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# One-time exceptions to the test-count ratchet: PR branch -> tests it may remove.
+# Every other check still applies. Added only by Sergio, with the ADR that allows it.
+TEST_COUNT_EXCEPTIONS = {
+    "chore/april-removal": 13,  # ADR-049: 16 discretionary tests go, 3 migration tests come
+}
+
 
 def load_coverage_percent(dir_path: Path, *, required: bool = True) -> float | None:
     cov_file = dir_path / "coverage.json"
@@ -166,7 +172,10 @@ def main() -> int:
                 f"Coverage regression: PR is {pr_coverage:.2f}%, base branch is {base_coverage:.2f}% "
                 f"(global non-regression ratchet, PROTOCOL.md §7)."
             )
-        if pr_tests < base_tests:
+        allowed_drop = TEST_COUNT_EXCEPTIONS.get(args.branch, 0)
+        if allowed_drop:
+            print(f"Recorded exception: this branch may have {allowed_drop} fewer tests.")
+        if pr_tests < base_tests - allowed_drop:
             failures.append(
                 f"Test-count regression: PR has {pr_tests} tests, base branch has {base_tests} "
                 f"(global non-regression ratchet, PROTOCOL.md §7)."
