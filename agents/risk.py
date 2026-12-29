@@ -79,7 +79,7 @@ class RiskGate:
             return RiskValidationResult(
                 approved=False,
                 rejection_reason=RejectionReason.KILL_SWITCH_ACTIVE,
-                rejection_message="System kill switch is active. Manual reset required.",
+                rejection_message="Daily loss limit reached. No new trades until 00:00 UTC.",
             )
 
         # Check 2: Daily drawdown — halt if breached
@@ -89,7 +89,8 @@ class RiskGate:
                 rejection_reason=RejectionReason.KILL_SWITCH_ACTIVE,
                 rejection_message=(
                     f"Daily drawdown limit reached: {system_state.daily_pnl_pct:.1%}. "
-                    f"Limit is {DAILY_DRAWDOWN_KILL_SWITCH_PCT:.1%}."
+                    f"Limit is {DAILY_DRAWDOWN_KILL_SWITCH_PCT:.1%}. "
+                    f"No new trades until 00:00 UTC."
                 ),
             )
 
@@ -121,16 +122,26 @@ class RiskGate:
         stop_loss = Decimal(str(stop_loss))
         take_profit = Decimal(str(take_profit))
 
-        # Check 5: Risk/reward minimum 1:1.5
-        risk_distance = abs(entry - stop_loss)
-        reward_distance = abs(take_profit - entry)
+        # The stop and the target must be on the right side of the entry. Equal
+        # prices fail too, so the distances below are never zero.
+        if direction == "long":
+            in_order = stop_loss < entry < take_profit
+        else:
+            in_order = direction == "short" and take_profit < entry < stop_loss
 
-        if risk_distance == 0:
+        if not in_order:
             return RiskValidationResult(
                 approved=False,
                 rejection_reason=RejectionReason.INVALID_SIGNAL,
-                rejection_message="Entry price equals stop loss — invalid signal.",
+                rejection_message=(
+                    f"Prices are not in order for direction '{direction}': "
+                    f"entry {entry}, stop {stop_loss}, target {take_profit}."
+                ),
             )
+
+        # Check 5: Risk/reward minimum 1:1.5
+        risk_distance = abs(entry - stop_loss)
+        reward_distance = abs(take_profit - entry)
 
         rr_ratio = reward_distance / risk_distance
         if rr_ratio < Decimal("1.5"):
