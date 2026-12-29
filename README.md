@@ -3,12 +3,11 @@
 AI-driven cryptocurrency trading system with human-in-the-loop approval.
 
 ## How It Works
-1. AI agents analyze market conditions in parallel (Technical, Sentiment, Fundamental)
-2. LLM Synthesizer builds a human-readable trade recommendation
-3. Risk gate validates against hardcoded limits
-4. You receive a Telegram notification with Approve / Reject buttons
-5. You review the full case in the dashboard (90 second window)
-6. On approval, order executes via Kraken Pro API
+1. A signal is computed from closed candles, without an LLM (ADR-049)
+2. Risk gate validates it against hardcoded limits
+3. You receive a Telegram notification with Approve / Reject buttons
+4. You review the full case in the dashboard (90 second window)
+5. On approval, order executes via Kraken Pro API
 
 ## Current Phase
 **Phase 0 — Foundation**
@@ -21,7 +20,7 @@ bash scripts/setup.sh
 ## Development
 ```bash
 # Start infrastructure
-docker compose up -d postgres redis
+docker compose up -d postgres
 
 # Run API
 poetry run uvicorn api.main:app --reload

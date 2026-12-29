@@ -216,39 +216,3 @@ class ReviewerSessionModel(Base):
 
     def __repr__(self) -> str:
         return f"<ReviewerSession signal={self.signal_id} decision={self.decision}>"
-
-
-# ── Discretionary Signals ─────────────────────────────────────────────────────
-
-class DiscretionarySignalModel(Base):
-    """
-    Human-sourced directional trade ideas submitted by the portfolio manager.
-    Fed into the meta-labeling layer (Phase 3) as additional features.
-    provenance is always 'human' — distinguishes from model-sourced inputs.
-    """
-    __tablename__ = "discretionary_signals"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    signal_ref = Column(String(36), nullable=False, unique=True)  # UUID string
-    symbol = Column(String(20), nullable=False)
-    direction = Column(String(10), nullable=False)        # long | short
-    conviction = Column(Numeric(precision=4, scale=3), nullable=False)
-    provenance = Column(String(10), nullable=False, default="human")
-    submitted_at = Column(DateTime(timezone=True), nullable=False)
-    meta_label_consumed = Column(Boolean, nullable=False, default=False)
-    consumed_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
-        nullable=False,
-    )
-
-    __table_args__ = (
-        Index("ix_discretionary_signals_consumed", "meta_label_consumed"),
-    )
-
-    def __repr__(self) -> str:
-        return (
-            f"<DiscretionarySignal {self.symbol} {self.direction} "
-            f"conviction={self.conviction} consumed={self.meta_label_consumed}>"
-        )

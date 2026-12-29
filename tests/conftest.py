@@ -104,8 +104,6 @@ def sample_long_signal():
         "confidence": 0.75,
         "agent_reasoning": {
             "technical": "EMA 9 crossed above EMA 21, RSI at 55, volume 40% above average",
-            "sentiment": "Neutral-positive, no major news events",
-            "fundamental": "Network activity stable, no red flags",
         },
     }
 
@@ -123,7 +121,5 @@ def sample_short_signal():
         "confidence": 0.68,
         "agent_reasoning": {
             "technical": "EMA 9 crossed below EMA 21, RSI at 42, volume above average",
-            "sentiment": "Slightly negative, FUD on social media",
-            "fundamental": "No significant fundamental changes",
         },
     }
