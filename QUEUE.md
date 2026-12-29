@@ -31,6 +31,7 @@ One task in flight globally at any time (PROTOCOL.md §9).
 | task-29 | `agents/coordinator.py` (closed candles only; ADR-050) | `docs/agent/specs/task-29.md` | DONE |
 | task-30 | `agents/risk.py` (size by loss at the stop, costs included; ADR-006) | `docs/agent/specs/task-30.md` | DONE |
 | task-31 | `execution/paper.py` (simulated fills and exits; ADR-070) | `docs/agent/specs/task-31.md` | DONE |
+| task-39 | `agents/risk.py` (stop and target on the right side of the entry; ADR-006, ADR-070) | `docs/agent/specs/task-39.md` | SPEC READY |
 
 ## Status values
 
